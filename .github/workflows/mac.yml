@@ -18,6 +18,7 @@ on:
     paths:
       - "mobile/**"
       - "!mobile/trial/android/**"
+      - "!mobile/trial/packages/*/android/**"
       - "!mobile/trial/integration_test/tunnel_test.dart"
       - "tools/macos/**"
       - "gui/macos/**"

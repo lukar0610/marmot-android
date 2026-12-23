@@ -17,6 +17,7 @@ import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
 import android.util.Log
+import dev.yamabiko.core.VpnSession
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -56,6 +57,7 @@ class YamabikoVpnService : VpnService() {
     private var perAppMode: String = ""
     private var perApp: ArrayList<String> = arrayListOf()
 
+    private var starter: Thread? = null
     private var reader: Thread? = null
     private val writeLock = Any()
 
@@ -74,27 +76,35 @@ class YamabikoVpnService : VpnService() {
             stopSelf()
             return START_NOT_STICKY
         }
-        if (running || starting) return START_STICKY
+        if (running || starting) {
+            VpnSession.pending = false
+            return START_STICKY
+        }
         val config = intent?.getStringExtra(EXTRA_CONFIG) ?: ""
         perAppMode = intent?.getStringExtra(EXTRA_PERAPP_MODE) ?: ""
         perApp = intent?.getStringArrayListExtra(EXTRA_PERAPP) ?: arrayListOf()
         if (config.isEmpty()) {
+            VpnSession.pending = false
             stopSelf()
             return START_NOT_STICKY
         }
         starting = true
         stopping = false
+        VpnSession.startError = null
+        VpnSession.active = true
+        VpnSession.pending = false
         System.setProperty(PROP_USER_STOP, "0")
         // Android 8+ shuts a VPN app down once it leaves the foreground
         // unless the service promotes itself to a foreground service (from
         // Android 14 with a declared type: specialUse, subtype vpn).
         goForeground()
-        // The previous session's native teardown may still be finishing.
-        try {
-            teardown?.join(3000)
-        } catch (_: InterruptedException) {
-        }
-        Thread({ startTunnel(config) }, "yamabiko-tunnel").start()
+        // Join off the main thread. Never start a new Go session while the
+        // previous service can still call stopTunnel on the process-wide core.
+        val previous = teardown
+        starter = Thread({
+            previous?.join()
+            if (!stopping) startTunnel(config)
+        }, "yamabiko-tunnel").also { it.start() }
         return START_STICKY
     }
 
@@ -116,7 +126,7 @@ class YamabikoVpnService : VpnService() {
             mobile.Mobile.startTunnel(config, state.path, flow)
         } catch (t: Throwable) {
             Log.w(TAG, "startTunnel failed", t)
-            if (!stopping) failStart()
+            if (!stopping) failStart(t.message ?: t.toString())
             return
         }
         if (stopping) {
@@ -129,12 +139,7 @@ class YamabikoVpnService : VpnService() {
         val settings = try {
             JSONObject(settingsJson)
         } catch (t: Throwable) {
-            Log.w(TAG, "bad settings: $settingsJson", t)
-            try {
-                mobile.Mobile.stopTunnel()
-            } catch (_: Throwable) {
-            }
-            failStart()
+            failStart("Invalid VPN adapter settings: ${t.message}")
             return
         }
         // What the core says the adapter is to be given.
@@ -178,24 +183,25 @@ class YamabikoVpnService : VpnService() {
             }
             b.establish()
         } catch (t: Throwable) {
-            Log.w(TAG, "establish failed", t)
-            null
-        }
-        if (pfd == null) {
-            try {
-                mobile.Mobile.stopTunnel()
-            } catch (_: Throwable) {
-            }
-            failStart()
+            failStart("VPN establish failed: ${t.javaClass.simpleName}: ${t.message}")
             return
         }
-        tun = pfd
+        if (pfd == null) {
+            failStart("VPN establish returned no adapter; check VPN permission")
+            return
+        }
         val input = FileInputStream(pfd.fileDescriptor)
-        out = FileOutputStream(pfd.fileDescriptor)
-        System.setProperty(PROP_VPN_OURS, "1")
-        isUp = true
-        running = true
-        starting = false
+        synchronized(this) {
+            if (stopping) {
+                pfd.close()
+                return
+            }
+            tun = pfd
+            out = FileOutputStream(pfd.fileDescriptor)
+            running = true
+            starting = false
+            VpnSession.established = true
+        }
         Log.i(TAG, "tunnel up: $settingsJson")
 
         val r = Thread({ readLoop(input, input.channel) }, "yamabiko-tun-read")
@@ -413,8 +419,10 @@ class YamabikoVpnService : VpnService() {
     }
 
     /** A start that did not come up: take what is left down and drop the service. */
-    private fun failStart() {
-        starting = false
+    private fun failStart(reason: String) {
+        if (stopping) return
+        Log.w(TAG, reason)
+        VpnSession.startError = reason
         tearDown()
         try {
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -443,16 +451,24 @@ class YamabikoVpnService : VpnService() {
     }
 
     /** Takes the adapter and the tunnel down once; safe to call from anywhere but the main thread's callers that wait. */
+    @Synchronized
     private fun tearDown() {
+        // stop, revoke and onDestroy can all run for a single service. Only
+        // the owner may schedule a native stop, and only once.
+        if (!starting && !running) return
+        stopping = true
         running = false
         starting = false
-        isUp = false
-        System.setProperty(PROP_VPN_OURS, "0")
+        VpnSession.established = false
+        val worker = starter
+        starter = null
         out = null
         reader?.interrupt()
         val dead = tun
         tun = null
+        val previous = teardown
         val t = Thread({
+            previous?.join()
             try {
                 dead?.close()
             } catch (_: Throwable) {
@@ -461,9 +477,11 @@ class YamabikoVpnService : VpnService() {
                 mobile.Mobile.stopTunnel()
             } catch (_: Throwable) {
             }
+            worker?.join()
         }, "yamabiko-tun-teardown")
         teardown = t
         t.start()
+        VpnSession.active = false
     }
 
     /** Promotes the service so the tunnel survives the app being put away. */
@@ -529,11 +547,7 @@ class YamabikoVpnService : VpnService() {
         const val EXTRA_PERAPP = "perApp"
         private const val V6_ADDR = "fd79:616d:6162::2"
 
-        /** Set by the service (same process) once establish() returned. */
-        const val PROP_VPN_OURS = "yamabiko.vpn.ours"
-
-        /** True while this process has an established tunnel (Quick Settings tile). */
-        @Volatile var isUp = false
+        val isUp: Boolean get() = VpnSession.established
 
         /** "1" while the tunnel was lowered by the stop action (notification). */
         const val PROP_USER_STOP = "yamabiko.vpn.userstop"

@@ -47,6 +47,7 @@ Future<void> pumpUntil(
   while (DateTime.now().isBefore(until)) {
     await tester.pump(const Duration(milliseconds: 200));
     if (done()) return;
+    if (AppState.instance.conn == ConnState.error) break;
   }
   fail(
     '$why (conn=${AppState.instance.conn}, error=${AppState.instance.lastError})\n'
@@ -119,6 +120,7 @@ void main() {
         limit: const Duration(seconds: 90),
       );
       expect(await YamabikoCore.tunnelRunning(), isTrue);
+      expect(await YamabikoCore.vpnActive(), isTrue);
       expect(find.byIcon(Icons.stop_rounded), findsOneWidget);
       // The run page's byte counter before the page is fetched from outside.
       final before = AppState.instance.stats?.bytesDown ?? 0;
@@ -225,6 +227,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 200));
       }
       expect(await YamabikoCore.tunnelRunning(), isFalse);
+      expect(await YamabikoCore.vpnActive(), isFalse);
       // ignore: avoid_print
       print('TUNNEL_DOWN');
     },

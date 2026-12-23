@@ -75,6 +75,11 @@ kill $GRANT_PID 2>/dev/null || true
 report_failure() {
   cat "$RUNNER_TEMP/tunnel-test.log"
   adb logcat -d -s 'YamabikoVpn:*' 'YamabikoCore:*' 'AndroidRuntime:E' 2>/dev/null | tail -120 || true
+  # Include lifecycle events (not config or packet data) in the public check.
+  adb logcat -d -s 'YamabikoVpn:*' 2>/dev/null | awk '
+    /YamabikoVpn: (stop requested|onDestroy|tunnel up:|startTunnel failed|VPN establish|the core ended:)/ {
+      sub(/^.*YamabikoVpn: /, ""); sub(/:.*/, ""); print $0
+    }' | tail -12 | paste -sd, - | sed -n 's/^./::notice title=VPN lifecycle::&/p' || true
   # Expose the failed assertion in the check annotation, not just the log.
   python3 "$GITHUB_WORKSPACE/.github/scripts/test-error.py" "$RUNNER_TEMP/tunnel-test.log"
 }

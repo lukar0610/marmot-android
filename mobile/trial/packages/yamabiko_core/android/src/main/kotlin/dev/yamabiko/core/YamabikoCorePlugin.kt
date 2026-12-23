@@ -3,13 +3,11 @@ package dev.yamabiko.core
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
-import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Handler
+import android.os.SystemClock
 import android.os.Looper
 import android.graphics.Bitmap
 import android.provider.Settings
@@ -39,7 +37,6 @@ class YamabikoCorePlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Activ
     private var activity: Activity? = null
     private val main = Handler(Looper.getMainLooper())
 
-    @Volatile private var vpnRunning = false
     private var pendingVpn: MethodChannel.Result? = null
     private var pendingConfig: String = ""
     private var pendingPerAppMode: String = ""
@@ -256,8 +253,14 @@ class YamabikoCorePlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Activ
         i.putExtra("config", config)
         if (perAppMode.isNotEmpty()) i.putExtra("perAppMode", perAppMode)
         if (perApp.isNotEmpty()) i.putStringArrayListExtra("perApp", ArrayList(perApp))
-        ctx.startService(i)
-        vpnRunning = true
+        VpnSession.startError = null
+        VpnSession.pending = true
+        try {
+            ctx.startService(i)
+        } catch (e: RuntimeException) {
+            VpnSession.pending = false
+            VpnSession.startError = e.message ?: e.toString()
+        }
     }
 
     /**
@@ -305,9 +308,10 @@ class YamabikoCorePlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Activ
      * the adapter once it has): null when it is up, else why it is not.
      */
     private fun waitTunnelUp(ms: Long): String? {
-        val deadline = System.currentTimeMillis() + ms
-        while (System.currentTimeMillis() < deadline) {
-            if (vpnUp() && mobile.Mobile.tunnelRunning()) return null
+        val deadline = SystemClock.elapsedRealtime() + ms
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (vpnUp()) return null
+            VpnSession.startError?.let { return it }
             val te = mobile.Mobile.tunnelLastError()
             if (te.isNotEmpty()) return te
             try {
@@ -321,21 +325,19 @@ class YamabikoCorePlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Activ
 
     private fun stopVpnService() {
         val ctx = appContext ?: return
-        // stopService() never ends a VpnService that called startForeground():
-        // AMS keeps a foreground service alive. Hand the stop to the service
-        // itself, which calls stopForeground() + stopSelf() and can tear down
-        // the tunnel from inside.
+        // Flutter calls stop before every connect, even on a cold launch. Do
+        // not create an idle service just to stop it: its delayed onDestroy
+        // could otherwise cancel the next session's Go tunnel.
+        if (!VpnSession.pending && !VpnSession.active) return
         ctx.startService(
             Intent()
                 .setClassName(ctx.packageName, "${ctx.packageName}.YamabikoVpnService")
                 .putExtra("stop", true),
         )
-        vpnRunning = false
-        // Wait the interface out: a handshake socket opened while the TUN is
-        // still up takes the TUN's own address (172.19.0.1) and loops back
-        // into this app — the handshake then times out.
-        val deadline = System.currentTimeMillis() + 4000
-        while (System.currentTimeMillis() < deadline && anyVpnUp()) {
+        // Wait for the service to consume the request, not for some other
+        // app's VPN to disappear. The service serializes native shutdown.
+        val deadline = SystemClock.elapsedRealtime() + 4000
+        while ((VpnSession.pending || VpnSession.active) && SystemClock.elapsedRealtime() < deadline) {
             try {
                 Thread.sleep(30)
             } catch (_: InterruptedException) {
@@ -344,42 +346,9 @@ class YamabikoCorePlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Activ
         }
     }
 
-    /**
-     * Whether this app's own VPN is up. NetworkCapabilities.getOwnerUid() is
-     * cleared for apps without location permission, so ownership is marked by
-     * the service itself (same process) once establish() has returned.
-     */
-    private fun vpnUp(): Boolean =
-        System.getProperty(PROP_VPN_OURS) == "1" && anyVpnUp()
-
-    /** Whether a VPN network exists at all (ours or another app's). */
-    private fun anyVpnUp(): Boolean {
-        val ctx = appContext ?: return false
-        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            ?: return false
-        fun isVpn(n: Network?): Boolean {
-            if (n == null) return false
-            val caps = cm.getNetworkCapabilities(n) ?: return false
-            return caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-        }
-        if (isVpn(cm.activeNetwork)) return true
-        for (n in cm.allNetworks) if (isVpn(n)) return true
-        return false
-    }
-
-    /** Polls until [vpnUp] or [ms] passes; true when it came up. */
-    private fun waitVpnUp(ms: Long): Boolean {
-        val deadline = System.currentTimeMillis() + ms
-        while (System.currentTimeMillis() < deadline) {
-            if (vpnUp()) return true
-            try {
-                Thread.sleep(30)
-            } catch (_: InterruptedException) {
-                break
-            }
-        }
-        return vpnUp()
-    }
+    // This app is excluded from the VPN. Its default network (or the set of
+    // networks visible to this UID) is not evidence that our TUN is up.
+    private fun vpnUp(): Boolean = VpnSession.established && mobile.Mobile.tunnelRunning()
 
     // ---- self-update ----
 
@@ -455,10 +424,15 @@ class YamabikoCorePlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Activ
         private const val CHANNEL = "yamabiko_core"
         private const val REQ_VPN = 0x7011
 
-        /** Set by YamabikoVpnService (same process) once establish() returned. */
-        const val PROP_VPN_OURS = "yamabiko.vpn.ours"
-
         /** Set by YamabikoVpnService when the stop action lowered the tunnel. */
         const val PROP_USER_STOP = "yamabiko.vpn.userstop"
     }
+}
+
+/** Shared by the plugin and the in-process VPN service, including tile starts. */
+object VpnSession {
+    @Volatile var pending = false // start requested, service not yet entered
+    @Volatile var active = false // service owns an attempt or an established tunnel
+    @Volatile var established = false // Builder.establish returned a descriptor
+    @Volatile var startError: String? = null
 }
