@@ -12,12 +12,14 @@
 
 | 风格 | 主要区别 |
 | --- | --- |
-| [Material 3 Expressive](https://m3.material.io/)（默认） | 动态配色、分段按钮、Material 导航栏 |
+| [Material 3 Expressive](https://m3.material.io/)（默认） | 动态配色、分段按钮、宽松布局 |
 | [ColorOS 17 · COUI](https://github.com/ItosEO/COUI-Kit) | 胶囊按钮、分段控件、开关和滑杆；Android 12 起可选 |
-| [HyperOS 4 · Miuix](https://github.com/compose-miuix-ui/miuix) | 大标题、紧凑卡片与 Miuix 底栏、开关和按钮 |
+| [HyperOS 4 · Miuix](https://github.com/compose-miuix-ui/miuix) | 大标题、紧凑卡片、Miuix 开关和按钮 |
 | 经典 Flutter | 恢复原有界面；也可从这里的设置切回 Compose |
 
-三种 Compose 布局都集成了 [Mochi](https://github.com/feice11/mochi-compose) 按压形变、跟手和回弹反馈。**设置 → [Liquid Glass](https://github.com/Kyant0/AndroidLiquidGlass)** 是独立开关，切换布局时保留。开启后使用半透明卡片、渐变背景和悬浮底栏，Android 12 起可调整底栏模糊，Android 13 起支持折射。
+三种 Compose 布局都集成了 [Mochi](https://github.com/feice11/mochi-compose) 按压形变、跟手和回弹反馈。**按住底栏左右滑动**，选中块会跟随手指，松手切到最近的标签页；也可以直接点按。
+
+**设置 → [Liquid Glass](https://github.com/Kyant0/AndroidLiquidGlass)** 是独立开关，切换布局时保留。开启后使用半透明卡片、渐变背景和玻璃底栏，滑动选页依然可用，Android 12 起可调整底栏模糊，Android 13 起支持折射。
 
 **设置 → 外观与主题** 可切换明暗模式、选择主题色。Compose 通过 [MaterialKolor](https://github.com/jordond/MaterialKolor) 生成配色；在「设计参数」中可调圆角、间距、字号和阴影。
 

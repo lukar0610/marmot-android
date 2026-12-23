@@ -7,9 +7,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalGraphicsContext
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import com.materialkolor.PaletteStyle
 import com.materialkolor.rememberDynamicColorScheme
@@ -131,6 +140,28 @@ internal fun Toggle(checked: Boolean, change: (Boolean) -> Unit) {
     }
 }
 
+// Android elevation can show a rectangular cutout through translucent surfaces.
+// Clip only the shadow, never the card background, content or touch targets.
+@Composable
+private fun Modifier.glassShadow(shape: Shape, strength: Float): Modifier {
+    if (strength <= 0f) return this
+    val shadows = LocalGraphicsContext.current.shadowContext
+    return drawWithCache {
+        val outline = shape.createOutline(size, layoutDirection, this)
+        val interior = Path().apply { addOutline(outline) }
+        val painter =
+            shadows.createDropShadowPainter(
+                shape,
+                Shadow(radius = 5.dp, offset = DpOffset(0.dp, 2.dp), alpha = .10f * strength),
+            )
+        onDrawBehind {
+            clipPath(interior, ClipOp.Difference) {
+                with(painter) { draw(size) }
+            }
+        }
+    }
+}
+
 @Composable
 internal fun Sheet(
     modifier: Modifier = Modifier,
@@ -140,21 +171,24 @@ internal fun Sheet(
     val skin = LocalSkin.current
     val scheme = MaterialTheme.colorScheme
     val shape = RoundedCornerShape((skin.radius * LocalRadius.current).dp)
+    val glass = LocalGlass.current
+    val shadow = LocalShadow.current
+    val card = modifier.fillMaxWidth()
     val bg =
         when {
             highlight -> scheme.primaryContainer
-            LocalGlass.current -> scheme.surface.copy(alpha = 0.75f)
+            glass -> scheme.surface.copy(alpha = 0.75f)
             skin == Skin.Hyper || skin == Skin.ColorOS -> scheme.surface
             else -> scheme.surfaceContainer
         }
     Surface(
-        modifier.fillMaxWidth(),
+        if (glass) card.glassShadow(shape, shadow) else card,
         shape = shape,
         color = bg,
         contentColor = if (highlight) scheme.onPrimaryContainer else scheme.onSurface,
-        shadowElevation = LocalShadow.current.dp,
+        shadowElevation = if (glass) 0.dp else shadow.dp,
         border =
-            if (LocalGlass.current)
+            if (glass)
                 androidx.compose.foundation.BorderStroke(
                     1.dp,
                     Color.White.copy(alpha = .38f),

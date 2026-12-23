@@ -17,9 +17,9 @@ on:
     branches: [master, main]
     paths:
       - "mobile/**"
+      - "!mobile/trial/android/**"
       - "tools/macos/**"
       - "gui/macos/**"
-      - ".github/workflows/mac.yml"
 
 permissions:
   contents: read

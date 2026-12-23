@@ -3,7 +3,6 @@ package dev.yamabiko.yamabiko_trial
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -12,15 +11,13 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.backdrops.layerBackdrop
@@ -28,9 +25,15 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.lens
-import top.yukonga.miuix.kmp.basic.NavigationBar as HyperBar
-import top.yukonga.miuix.kmp.basic.NavigationBarItem as HyperItem
+import kotlinx.collections.immutable.toImmutableList
+import ui.feice.mochi.basic.MochiTabBar
+import ui.feice.mochi.basic.MochiTabBarDefaults
+import ui.feice.mochi.basic.MochiTabItem
 import ui.feice.mochi.effect.elastic.mochiPressDeform
+import ui.feice.mochi.theme.MochiHostTheme
+import ui.feice.mochi.theme.MochiTheme
+import ui.feice.mochi.theme.darkColorScheme as mochiDark
+import ui.feice.mochi.theme.lightColorScheme as mochiLight
 
 internal typealias Send = (String, Any?) -> Unit
 
@@ -208,96 +211,93 @@ internal fun MarmotShell(p: Panel, send: Send) {
                 }
             }
             if (route.isEmpty()) {
-                val shape = RoundedCornerShape(if (skin == Skin.Hyper) 20.dp else 36.dp)
-                val tint = colors.surfaceContainerHigh.copy(alpha = .64f)
-                val nav =
+                val focus = LocalFocusManager.current
+                Box(
                     Modifier.align(Alignment.BottomCenter)
                         .navigationBarsPadding()
+                        .displayCutoutPadding()
                         .padding(horizontal = 16.dp, vertical = 10.dp)
                         .widthIn(max = 520.dp)
                         .fillMaxWidth()
-                val blurSize = p.factor("blur")
-                val bar =
-                    if (glass)
-                        nav.drawBackdrop(
-                            backdrop = backdrop,
-                            shape = { shape },
-                            effects = {
-                                blur(blurSize.dp.toPx())
-                                lens(14.dp.toPx(), 22.dp.toPx())
-                            },
-                            onDrawSurface = { drawRect(tint) },
+                ) {
+                    // Keep the glass behind the moving indicator; clipping the bar itself
+                    // would cut off the elastic overshoot at the ends of a drag.
+                    if (glass) {
+                        val blurSize = p.factor("blur")
+                        val tint = colors.surfaceContainerHigh.copy(alpha = .64f)
+                        Spacer(
+                            Modifier.matchParentSize()
+                                .drawBackdrop(
+                                    backdrop = backdrop,
+                                    shape = { RoundedCornerShape(50) },
+                                    effects = {
+                                        blur(blurSize.dp.toPx())
+                                        lens(14.dp.toPx(), 22.dp.toPx())
+                                    },
+                                    onDrawSurface = { drawRect(tint) },
+                                )
                         )
-                    else nav.clip(shape).background(colors.surfaceContainerHigh)
-                val focus = LocalFocusManager.current
-                val select: (Int) -> Unit = {
-                    focus.clearFocus()
-                    tab = it
-                }
-                if (glass) BottomTabs(tab, bar, select)
-                else
-                    when (skin) {
-                        Skin.Hyper ->
-                            HyperBar(modifier = Modifier.align(Alignment.BottomCenter)) {
-                                pages.forEachIndexed { i, label ->
-                                    HyperItem(
-                                        tab == i,
-                                        { select(i) },
-                                        tabIcons[i],
-                                        label,
-                                        modifier = Modifier.mochiPressDeform(),
-                                    )
-                                }
-                            }
-                        Skin.Material ->
-                            NavigationBar(modifier = Modifier.align(Alignment.BottomCenter)) {
-                                pages.forEachIndexed { i, label ->
-                                    NavigationBarItem(
-                                        modifier = Modifier.mochiPressDeform(),
-                                        selected = tab == i,
-                                        onClick = { select(i) },
-                                        icon = { Icon(tabIcons[i], null) },
-                                        label = { Text(label) },
-                                    )
-                                }
-                            }
-                        else -> BottomTabs(tab, bar, select)
                     }
+                    BottomTabs(tab) { target ->
+                        focus.clearFocus()
+                        tab = target
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun BottomTabs(tab: Int, modifier: Modifier, select: (Int) -> Unit) {
-    val haptic = LocalHapticFeedback.current
+private fun BottomTabs(tab: Int, select: (Int) -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val dark = colors.surface.luminance() < .5f
+    val glass = LocalGlass.current
     val skin = LocalSkin.current
-    Row(modifier.padding(6.dp)) {
-        pages.forEachIndexed { i, title ->
-            val active = tab == i
-            val fg = if (active) colors.onPrimaryContainer else colors.onSurfaceVariant
-            val selection = RoundedCornerShape(if (skin == Skin.Hyper) 14.dp else 30.dp)
-            Column(
-                Modifier.weight(1f)
-                    .mochiPressDeform()
-                    .clip(selection)
-                    .then(if (active) Modifier.background(colors.primaryContainer) else Modifier)
-                    .selectable(active, role = Role.Tab) {
-                        if (!active) {
-                            haptic.performHapticFeedback(
-                                androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove
-                            )
-                            select(i)
-                        }
-                    }
-                    .padding(vertical = 6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Icon(tabIcons[i], contentDescription = null, tint = fg)
-                Text(title, color = fg, style = MaterialTheme.typography.labelMedium, maxLines = 1)
-            }
+    val items = remember {
+        pages.mapIndexed { i, label -> MochiTabItem(label, tabIcons[i]) }.toImmutableList()
+    }
+    val palette =
+        remember(dark, colors.primary) {
+            if (dark) mochiDark(colors.primary) else mochiLight(colors.primary)
         }
+    MochiHostTheme(
+        colors = palette,
+        textStyles = MochiTheme.textStyles,
+        shapes = MochiTheme.shapes,
+        shadows = MochiTheme.shadows,
+    ) {
+        // Mochi handles tap, horizontal scrubbing, haptics and release as one gesture.
+        // The outer box owns system insets and the adjustable Kyant glass layer.
+        MochiTabBar(
+            selectedIndex = tab,
+            onSelect = select,
+            items = items,
+            windowInsets = WindowInsets(0, 0, 0, 0),
+            material = null,
+            behavior =
+                MochiTabBarDefaults.behavior(
+                    height =
+                        when (skin) {
+                            Skin.Material -> 72.dp
+                            Skin.ColorOS -> 68.dp
+                            Skin.Hyper -> 64.dp
+                        },
+                    itemWidth = 130.dp,
+                ),
+            colors =
+                MochiTabBarDefaults.colors(
+                    container = if (glass) Color.Transparent else colors.surfaceContainerHigh,
+                    indicator =
+                        if (skin == Skin.Material) colors.secondaryContainer
+                        else colors.primaryContainer,
+                    selectedContent =
+                        if (skin == Skin.Material) colors.onSecondaryContainer
+                        else colors.onPrimaryContainer,
+                    content = colors.onSurfaceVariant,
+                    shadow = if (glass) Color.Transparent else colors.scrim,
+                ),
+        )
     }
 }
 
