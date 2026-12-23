@@ -35,6 +35,7 @@ jobs:
     #
     # Until it has passed once it does not fail the build. Take
     # continue-on-error out when it has.
+    if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[skip mac]')
     runs-on: macos-latest
     continue-on-error: true
     steps:
@@ -184,6 +185,7 @@ jobs:
     # started once to see that it stays up and draws its window. Signed ad
     # hoc, so no Apple account is needed, and a Mac that downloads it asks
     # before it opens it.
+    if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[skip mac]')
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
