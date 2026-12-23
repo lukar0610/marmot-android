@@ -82,10 +82,6 @@ class _NodeEditPageState extends State<NodeEditPage> {
       return;
     }
     final hop = _hop.text.trim();
-    if (hop.isNotEmpty && !RegExp(r'^\d{1,5}-\d{1,5}$').hasMatch(hop)) {
-      _toast('端口跳跃范围格式应为 起始端口-结束端口（如 15000-15999）');
-      return;
-    }
     final sni = _sni.text.trim();
     if (_look.isNotEmpty && sni.isEmpty) {
       _toast('Chrome 握手需要填写域名（SNI）');
@@ -93,24 +89,33 @@ class _NodeEditPageState extends State<NodeEditPage> {
     }
     var name = _name.text.trim();
     if (name.isEmpty) name = server.substring(0, i);
-    final n = NodeConfig(
+    final original =
+        widget.existing ?? const NodeConfig(name: '', server: '', password: '');
+    final n = original.copyWith(
       name: name,
       server: server,
       password: pw,
       tunAddr: _tun.text.trim(),
-      mtu: widget.existing?.mtu ?? 0,
       obfs: _look.isEmpty && _obfs != 'none',
       obfsPrefix: _obfs == 'tls' ? 'tls' : 'none',
       paths: _paths,
       transport: _transport,
       hop: hop,
-      fec: widget.existing?.fec ?? true,
       sni: sni,
       look: _look.isEmpty ? '' : (_transport == 'tcp' ? 'tls' : 'quic'),
     );
+    if (hop.isNotEmpty && n.hopRange == null) {
+      _toast('端口跳跃范围应为 起始端口-结束端口（如 15000-15999）');
+      return;
+    }
     final s = AppState.instance;
     if (_editing) {
-      await s.updateNode(widget.index!, n);
+      final index = s.nodes.indexOf(original);
+      if (index < 0) {
+        _toast('节点已变更，请返回节点列表重新编辑');
+        return;
+      }
+      await s.updateNode(index, n);
     } else {
       await s.addNode(n);
     }

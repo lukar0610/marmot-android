@@ -202,6 +202,8 @@ class YamabikoVpnService : VpnService() {
             starting = false
             VpnSession.established = true
         }
+        // Refresh on the actual transition, not when a start was requested.
+        if (Build.VERSION.SDK_INT >= 24) VpnTileService.refresh()
         Log.i(TAG, "tunnel up: $settingsJson")
 
         val r = Thread({ readLoop(input, input.channel) }, "yamabiko-tun-read")
@@ -460,6 +462,7 @@ class YamabikoVpnService : VpnService() {
         running = false
         starting = false
         VpnSession.established = false
+        if (Build.VERSION.SDK_INT >= 24) VpnTileService.refresh()
         val worker = starter
         starter = null
         out = null

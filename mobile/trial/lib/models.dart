@@ -25,6 +25,9 @@ class NodeConfig {
   final String name;
   final String server; // host:port
   final String password;
+  // Original label in the subscription, independent of the local display name.
+  // Local metadata only: never included in a share link.
+  final String? subscriptionName;
   final String tunAddr; // 内网地址, "" = leave to the core's default
   final int mtu; // 0 = leave to the core's default
   final bool obfs; // 伪装协议 on
@@ -41,6 +44,7 @@ class NodeConfig {
     required this.name,
     required this.server,
     required this.password,
+    this.subscriptionName,
     this.tunAddr = '',
     this.mtu = 0,
     this.obfs = true,
@@ -91,25 +95,24 @@ class NodeConfig {
     if (s.isEmpty || !s.toLowerCase().startsWith('tsubasa://')) return null;
     final u = Uri.tryParse(s);
     if (u == null || u.scheme.toLowerCase() != 'tsubasa') return null;
-    if (u.host.isEmpty || !u.hasPort) return null;
-
-    // Uri.userInfo is percent-encoded; the key is whatever the server uses.
-    var pw = u.userInfo;
+    if (u.host.isEmpty || !u.hasPort || u.port < 1 || u.port > 65535) {
+      return null;
+    }
+    // Uri decodes query parameters lazily. A bad UTF-8 escape must not abort
+    // an entire subscription, or silently change a connection key.
+    final String pw, name;
+    final Map<String, String> q;
     try {
-      pw = Uri.decodeComponent(pw);
-    } catch (_) {}
-
-    final q = u.queryParameters;
+      pw = Uri.decodeComponent(u.userInfo);
+      q = u.queryParameters;
+      name = Uri.decodeComponent(u.fragment).trim();
+    } on FormatException {
+      return null;
+    }
     final lookRaw = (q['look'] ?? '').toLowerCase();
     final look = (lookRaw == 'quic' || lookRaw == 'tls') ? lookRaw : '';
     final obfsRaw = (q['obfs'] ?? (look.isEmpty ? 'quic' : 'none'))
         .toLowerCase();
-    String name;
-    try {
-      name = Uri.decodeComponent(u.fragment).trim();
-    } catch (_) {
-      name = u.fragment.trim();
-    }
     final host = u.host.contains(':') ? '[${u.host}]' : u.host;
 
     return NodeConfig(
@@ -166,6 +169,7 @@ class NodeConfig {
     'name': name,
     'server': server,
     'password': password,
+    if (subscriptionName != null) 'subscriptionName': subscriptionName,
     'tunAddr': tunAddr,
     'mtu': mtu,
     'obfs': obfs,
@@ -183,6 +187,7 @@ class NodeConfig {
     name: j['name'] as String? ?? '',
     server: j['server'] as String? ?? '',
     password: j['password'] as String? ?? '',
+    subscriptionName: j['subscriptionName'] as String?,
     tunAddr: j['tunAddr'] as String? ?? '',
     mtu: (j['mtu'] as num?)?.toInt() ?? 0,
     obfs: j['obfs'] as bool? ?? true,
@@ -200,6 +205,7 @@ class NodeConfig {
     String? name,
     String? server,
     String? password,
+    String? subscriptionName,
     String? tunAddr,
     int? mtu,
     bool? obfs,
@@ -215,6 +221,7 @@ class NodeConfig {
     name: name ?? this.name,
     server: server ?? this.server,
     password: password ?? this.password,
+    subscriptionName: subscriptionName ?? this.subscriptionName,
     tunAddr: tunAddr ?? this.tunAddr,
     mtu: mtu ?? this.mtu,
     obfs: obfs ?? this.obfs,

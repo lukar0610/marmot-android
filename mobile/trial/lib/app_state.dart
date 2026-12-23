@@ -18,6 +18,7 @@ import 'package:yamabiko_core/yamabiko_core.dart';
 import 'config.dart';
 import 'custom_rule_sets.dart';
 import 'models.dart';
+import 'subscription.dart';
 import 'theme.dart';
 import 'update.dart';
 
@@ -172,7 +173,10 @@ class AppState extends ChangeNotifier {
   );
   Map<String, String> lanes = {}; // lane name → node name
   String subUrl = '';
-  List<String> subNodes = []; // the node names the subscription last gave
+  List<String> get subNodes => [
+    for (final n in nodes)
+      if (n.subscriptionName != null) n.name,
+  ];
   String subUpdated = '';
 
   // ---- 分流: what the running tunnel reports ----
@@ -234,7 +238,9 @@ class AppState extends ChangeNotifier {
   int get totalRecovered => totals.recovered;
   DateTime? _lastSample;
   String? _lastActive; // the exit or node in use, from the status body
-  bool _polling = false;
+  // Timer cancellation does not cancel platform calls already in flight.
+  int _pollEpoch = 0;
+  int? _busyEpoch;
 
   // ---- app update ----
   UpdateInfo? updateAvailable; // a newer build than this one
@@ -275,7 +281,7 @@ class AppState extends ChangeNotifier {
       nodes = <NodeConfig>[];
     }
     activeIndex = sp.getInt('active') ?? 0;
-    if (activeIndex >= nodes.length) activeIndex = 0;
+    if (activeIndex < 0 || activeIndex >= nodes.length) activeIndex = 0;
     split = (sp.getString('split') ?? 'rule') == 'global'
         ? SplitMode.global
         : SplitMode.rule;
@@ -323,7 +329,7 @@ class AppState extends ChangeNotifier {
       lanes = {};
     }
     subUrl = sp.getString('subUrl') ?? '';
-    subNodes = sp.getStringList('subNodes') ?? [];
+    migrateSubscriptionNames(nodes, sp.getStringList('subNodes') ?? const []);
     subUpdated = sp.getString('subUpdated') ?? '';
     rulesPackVersion = sp.getString('rulesPackVersion') ?? '';
     try {
@@ -337,6 +343,11 @@ class AppState extends ChangeNotifier {
     await customSets.load();
     unawaited(customSets.autoRefresh());
     await _syncPackRules();
+    await _syncTile(sp);
+    // Retire the three independently written preferences (including old keys).
+    for (final key in ['tileToml', 'tilePerAppMode', 'tilePerAppJson']) {
+      if (sp.containsKey(key)) await sp.remove(key);
+    }
     _autoRefreshRulesPack();
     notifyListeners();
     try {
@@ -353,20 +364,63 @@ class AppState extends ChangeNotifier {
   /// The Quick Settings tile can start the VPN while Flutter is not running.
   /// When the UI opens, adopt that tunnel instead of showing "stopped".
   Future<void> _adoptRunningVpn() async {
-    if (conn == ConnState.connected) return;
+    if (isBusy || isConnected) return;
+    final epoch = _pollEpoch;
     try {
       if (!await YamabikoCore.vpnActive()) return;
-      if (conn == ConnState.starting) return;
+      if (epoch != _pollEpoch || isBusy || isConnected) return;
+      _settleStopped();
+      _resetMetrics();
       _vpnExpected = true;
       conn = ConnState.connected;
       connectedAt = DateTime.now();
+      final node = activeNode;
+      if (node != null) _startHop(node);
       _startPolling();
       notifyListeners();
     } catch (_) {}
   }
 
-  Future<void> _persist([SharedPreferences? sp]) async {
-    sp ??= await SharedPreferences.getInstance();
+  String _config(NodeConfig node) => buildConfig(
+    node,
+    split: split,
+    ipLookup: ipLookup,
+    batterySaver: batterySaver,
+    nameRules: nameRules,
+    lanes: lanes,
+    nodes: nodes,
+  );
+
+  // The tile can run without Flutter. Publish the selected node and its app
+  // routing in ONE preference, never a mixture of two different revisions.
+  Future<void> _syncTile(SharedPreferences sp) async {
+    final node = activeNode;
+    if (node == null || sp.getBool('tileAuthorized') != true) {
+      if (sp.containsKey('tileConfig')) await sp.remove('tileConfig');
+      return;
+    }
+    // A malformed legacy address in the lane list can fail URI conversion.
+    // Never keep the previous tile target, or prevent editing the bad node.
+    final String toml;
+    try {
+      toml = _config(node);
+    } on FormatException {
+      await sp.remove('tileConfig');
+      return;
+    }
+    final snapshot = jsonEncode({
+      'toml': toml,
+      'mode': perAppMode == 'off' ? '' : perAppMode,
+      'apps': perApp,
+    });
+    if (sp.getString('tileConfig') != snapshot) {
+      await sp.setString('tileConfig', snapshot);
+    }
+  }
+
+  Future<void> _persist() async {
+    final sp = await SharedPreferences.getInstance();
+    await _syncTile(sp);
     await sp.setString(
       'nodes',
       jsonEncode(nodes.map((n) => n.toJson()).toList()),
@@ -385,7 +439,7 @@ class AppState extends ChangeNotifier {
     );
     await sp.setString('lanes', jsonEncode(lanes));
     await sp.setString('subUrl', subUrl);
-    await sp.setStringList('subNodes', subNodes);
+    if (sp.containsKey('subNodes')) await sp.remove('subNodes');
     await sp.setString('subUpdated', subUpdated);
   }
 
@@ -404,24 +458,7 @@ class AppState extends ChangeNotifier {
     try {
       var up = false;
       for (var i = 0; i < tries; i++) {
-        final toml = buildConfig(
-          node,
-          split: split,
-          ipLookup: ipLookup,
-          batterySaver: batterySaver,
-          nameRules: nameRules,
-          lanes: lanes,
-          nodes: nodes,
-        );
-        // The Quick Settings tile runs outside Flutter: keep the last config
-        // where the native tile activity can read it.
-        final spire = await SharedPreferences.getInstance();
-        await spire.setString('tileToml', toml);
-        await spire.setString(
-          'tilePerAppMode',
-          perAppMode == 'off' ? '' : perAppMode,
-        );
-        await spire.setString('tilePerAppJson', jsonEncode(perApp));
+        final toml = _config(node);
         // A failed attempt may have left the system VPN up: the service
         // raises the tunnel itself, so the old adapter must be down first.
         try {
@@ -446,6 +483,7 @@ class AppState extends ChangeNotifier {
         connectedAt = DateTime.now();
         final sp = await SharedPreferences.getInstance();
         await sp.setBool('tileAuthorized', true);
+        await _syncTile(sp);
         _resetMetrics();
         _startPolling();
         _startHop(node);
@@ -502,6 +540,7 @@ class AppState extends ChangeNotifier {
     errorLogs = '';
     listening = '';
     stats = null;
+    wireTransport = '';
     paths = const [];
     lanesLive = const [];
     namesReport = null;
@@ -558,16 +597,20 @@ class AppState extends ChangeNotifier {
 
   Future<void> removeNode(int index) async {
     if (index < 0 || index >= nodes.length) return;
+    if (index == activeIndex && (isConnected || isBusy)) return;
     nodes.removeAt(index);
     if (index < activeIndex) activeIndex--;
     if (activeIndex >= nodes.length) {
       activeIndex = nodes.isEmpty ? 0 : nodes.length - 1;
     }
-    await _persist();
+    // A Dismissible must leave the tree before the next frame, even while
+    // storage is busy saving the new selection.
     notifyListeners();
+    await _persist();
   }
 
   void setActive(int index) {
+    if (isBusy) return;
     if (index < 0 || index >= nodes.length || index == activeIndex) return;
     activeIndex = index;
     _persist();
@@ -979,19 +1022,9 @@ class AppState extends ChangeNotifier {
     final parsed = parseSubscriptionText(text);
     if (parsed.isEmpty) return '订阅里没有 tsubasa:// 节点';
 
-    final fresh = <NodeConfig>[];
-    final seen = <String>{};
-    for (final n in parsed) {
-      if (seen.add(n.name)) fresh.add(n);
-    }
-    final oldNames = subNodes.toSet();
-    nodes = [
-      for (final n in nodes)
-        if (!oldNames.contains(n.name)) n,
-      ...fresh,
-    ];
-    if (nodes.length > 0 && activeIndex >= nodes.length) activeIndex = 0;
-    subNodes = fresh.map((n) => n.name).toList();
+    final merged = mergeSubscription(nodes, activeIndex, parsed);
+    nodes = merged.nodes;
+    activeIndex = merged.active;
     subUrl = u;
     final now = DateTime.now();
     String two(int v) => v.toString().padLeft(2, '0');
@@ -1007,19 +1040,17 @@ class AppState extends ChangeNotifier {
   /// links, one per line; other lines are skipped.
   static List<NodeConfig> parseSubscriptionText(String text) {
     var body = text.trim();
-    if (!body.contains('tsubasa://')) {
+    if (!body.toLowerCase().contains('tsubasa://')) {
       try {
         final dec = utf8.decode(
           base64Decode(body.replaceAll(RegExp(r'\s+'), '')),
         );
-        if (dec.contains('tsubasa://')) body = dec;
+        body = dec;
       } catch (_) {}
     }
     final out = <NodeConfig>[];
     for (final line in body.split(RegExp(r'\r?\n'))) {
-      final t = line.trim();
-      if (!t.startsWith('tsubasa://')) continue;
-      final n = NodeConfig.fromLink(t);
+      final n = NodeConfig.fromLink(line);
       if (n != null) out.add(n);
     }
     return out;
@@ -1151,7 +1182,6 @@ class AppState extends ChangeNotifier {
 
   void _startPolling() {
     _stopPolling();
-    _polling = true;
     _pollTimer = Timer.periodic(
       _foreground ? const Duration(seconds: 1) : const Duration(seconds: 15),
       (_) => _poll(),
@@ -1160,92 +1190,71 @@ class AppState extends ChangeNotifier {
   }
 
   void _stopPolling() {
-    _polling = false;
+    _pollEpoch++;
     _pollTimer?.cancel();
     _pollTimer = null;
   }
 
-  bool _pollBusy = false;
-
-  /// One poll at a time: the control plane is in-process and a slow answer
-  /// (the speed test holds it for up to thirty seconds) must not let the
-  /// timer stack a second poll on top of the first.
+  // One poll per session. A slow reply from an old session must not block
+  // the first sample of a new one, overwrite its stats or stop its VPN.
   Future<void> _poll() async {
-    if (_pollBusy) return;
-    _pollBusy = true;
+    final epoch = _pollEpoch;
+    if (_pollTimer == null || _busyEpoch == epoch) return;
+    _busyEpoch = epoch;
     try {
-      await _pollOnce();
+      await _pollOnce(epoch);
     } finally {
-      _pollBusy = false;
+      if (_busyEpoch == epoch) _busyEpoch = null;
     }
   }
 
-  Future<void> _pollOnce() async {
-    if (!_polling) return;
-    // Detect the tunnel having ended on its own (the core's last path gone).
+  Future<void> _disconnected(int epoch, String error) async {
+    if (epoch != _pollEpoch) return;
+    // A notification or tile stop is not a tunnel failure.
+    var byUser = false;
+    try {
+      byUser = await YamabikoCore.takeUserStop();
+    } catch (_) {}
+    if (epoch != _pollEpoch) return;
+    _stopHop();
+    _vpnExpected = false;
+    try {
+      await YamabikoCore.stopVpn();
+    } catch (_) {}
+    if (epoch != _pollEpoch) return;
+    _stopPolling();
+    _settleStopped();
+    if (!byUser) {
+      conn = ConnState.error;
+      lastError = error;
+    }
+    notifyListeners();
+  }
+
+  Future<void> _pollOnce(int epoch) async {
     try {
       final running = await YamabikoCore.tunnelRunning();
+      if (epoch != _pollEpoch) return;
       if (!running) {
         var err = '';
         try {
           err = await YamabikoCore.lastError();
         } catch (_) {}
-        // The notification's 断开 action lowers the tunnel without the app
-        // knowing: take that as a stop by the user, not as a tunnel failure.
-        var byUser = false;
-        try {
-          byUser = await YamabikoCore.takeUserStop();
-        } catch (_) {}
-        _stopPolling();
-        _stopHop();
-        _vpnExpected = false;
-        try {
-          await YamabikoCore.stopVpn();
-        } catch (_) {}
-        if (byUser) {
-          _settleStopped();
-          notifyListeners();
-          return;
-        }
-        conn = ConnState.error;
-        paths = const [];
-        lastError = err.isNotEmpty ? _cleanError(err) : '连接已断开';
-        notifyListeners();
-        return;
+        return await _disconnected(
+          epoch,
+          err.isNotEmpty ? _cleanError(err) : '连接已断开',
+        );
       }
     } catch (_) {}
-
-    // The system can take the VPN down under us (revoked, another VPN
-    // raised): stop saying connected when the interface is gone.
+    if (epoch != _pollEpoch) return;
     if (_vpnExpected) {
       try {
-        final v = await YamabikoCore.vpnActive();
-        if (!v) {
-          // The notification's 断开 action also lands here, between the
-          // adapter coming down and the core reporting it: a stop, not a fault.
-          var byUser = false;
-          try {
-            byUser = await YamabikoCore.takeUserStop();
-          } catch (_) {}
-          _stopPolling();
-          _stopHop();
-          _vpnExpected = false;
-          try {
-            await YamabikoCore.stopVpn();
-          } catch (_) {}
-          if (byUser) {
-            _settleStopped();
-            notifyListeners();
-            return;
-          }
-          conn = ConnState.error;
-          paths = const [];
-          lastError = '系统 VPN 已断开 —— 再点「连接」重试';
-          notifyListeners();
-          return;
+        if (!await YamabikoCore.vpnActive()) {
+          return await _disconnected(epoch, '系统 VPN 已断开 —— 再点「连接」重试');
         }
       } catch (_) {}
     }
+    if (epoch != _pollEpoch) return;
 
     // The tunnel's control plane, in process (no port is open): the status
     // body carries both the stats and the per-path table (multi-path
@@ -1254,6 +1263,7 @@ class AppState extends ChangeNotifier {
     String? activeNow;
     try {
       final raw = await YamabikoCore.tunnelControl('GET', '/status', '');
+      if (epoch != _pollEpoch) return;
       if (raw.isNotEmpty) {
         final w = jsonDecode(raw);
         if (w is Map && w['status'] == 200) {
@@ -1280,19 +1290,23 @@ class AppState extends ChangeNotifier {
     // multi-day span (7 / 30 days of detail) is heavier to build and to read,
     // so it refreshes every twentieth poll instead (a span is fetched at once
     // when it is chosen).
+    if (epoch != _pollEpoch) return;
     _trafficTick++;
     final span = trafficRangeDays;
     if (traffic == null || _trafficTick % (span == 1 ? 4 : 20) == 0) {
-      await _pollTraffic();
+      await _pollTraffic(epoch);
+      if (epoch != _pollEpoch) return;
     }
 
     // The names desk (counters, recent decisions) every other poll, and the
     // live connections while the 连接 view is on screen.
     _namesTick++;
     if (namesReport == null || _namesTick % 2 == 0) {
-      await _pollNames();
+      await _pollNames(epoch);
+      if (epoch != _pollEpoch) return;
     }
-    if (watchFlows) await _pollFlows();
+    if (watchFlows) await _pollFlows(epoch);
+    if (epoch != _pollEpoch) return;
 
     if (s == null) {
       notifyListeners();
@@ -1342,10 +1356,10 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _pollNames() async {
+  Future<void> _pollNames(int epoch) async {
     try {
       final raw = await YamabikoCore.tunnelControl('GET', '/names', '');
-      if (raw.isEmpty) return;
+      if (epoch != _pollEpoch || raw.isEmpty) return;
       final w = jsonDecode(raw);
       if (w is Map && w['status'] == 200) {
         final rep = NamesReport.tryDecode('${w['body'] ?? ''}');
@@ -1354,10 +1368,10 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
   }
 
-  Future<void> _pollFlows() async {
+  Future<void> _pollFlows(int epoch) async {
     try {
       final raw = await YamabikoCore.tunnelControl('GET', '/flows', '');
-      if (raw.isEmpty) return;
+      if (epoch != _pollEpoch || raw.isEmpty) return;
       final w = jsonDecode(raw);
       if (w is Map && w['status'] == 200) {
         flows = FlowRow.listFrom('${w['body'] ?? ''}');
@@ -1365,7 +1379,7 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
   }
 
-  Future<void> _pollTraffic() async {
+  Future<void> _pollTraffic(int epoch) async {
     final days = trafficRangeDays;
     try {
       final raw = await YamabikoCore.tunnelControl(
@@ -1373,7 +1387,7 @@ class AppState extends ChangeNotifier {
         days == 1 ? '/traffic' : '/traffic?days=$days',
         '',
       );
-      if (raw.isEmpty) return;
+      if (epoch != _pollEpoch || raw.isEmpty) return;
       final w = jsonDecode(raw);
       if (w is Map && w['status'] == 200) {
         final snap = TrafficSnapshot.tryDecode((w['body'] as String?) ?? '');
@@ -1389,7 +1403,7 @@ class AppState extends ChangeNotifier {
     if (trafficRangeDays == v) return;
     trafficRangeDays = v;
     notifyListeners();
-    if (conn == ConnState.connected) unawaited(_pollTraffic());
+    if (conn == ConnState.connected) unawaited(_pollTraffic(_pollEpoch));
   }
 
   void _resetMetrics() {

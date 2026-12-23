@@ -227,17 +227,19 @@ class _NodeRow extends StatelessWidget {
     final flag = nodeFlag(n.name);
     final latency = s.latency[n.server];
     return Dismissible(
-      key: ValueKey('node-$index-${n.server}-${n.name}'),
-      direction: DismissDirection.endToStart,
+      key: ObjectKey(n),
+      direction: active && (s.isConnected || s.isBusy)
+          ? DismissDirection.none
+          : DismissDirection.endToStart,
       background: Container(
         color: YamabikoColors.red,
         alignment: Alignment.centerRight,
         padding: const EdgeInsets.only(right: 20),
         child: const Icon(Icons.delete_outline, color: Colors.white),
       ),
-      onDismissed: (_) => s.removeNode(index),
+      onDismissed: (_) => s.removeNode(s.nodes.indexOf(n)),
       child: InkWell(
-        onTap: () => s.setActive(index),
+        onTap: s.isBusy ? null : () => s.setActive(index),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(14, 12, 6, 12),
           child: Row(
@@ -267,7 +269,8 @@ class _NodeRow extends StatelessWidget {
                           ),
                         ),
                         const SizedBox(width: 6),
-                        FeatureTag(tag, green: true),
+                        if (n.look.isNotEmpty || n.obfs)
+                          FeatureTag(tag, green: true),
                       ],
                     ),
                     const SizedBox(height: 3),
