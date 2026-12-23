@@ -23,6 +23,22 @@ permissions:
   contents: read
 
 jobs:
+  # A failure in a host-side Go test should not hide the device test result.
+  core-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Go tests
+        run: |
+          set -o pipefail
+          go test ./... 2>&1 | tee "$RUNNER_TEMP/go-tests.log" || {
+            python3 .github/scripts/test-error.py "$RUNNER_TEMP/go-tests.log"
+            exit 1
+          }
   emulator:
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -55,12 +71,15 @@ jobs:
           # go get has moved the checkout's go.mod/go.sum to what x/mobile asks
           # for; the build after this is from the two files as committed.
           git checkout -- go.mod go.sum
-      - name: the tests that need no device
+      - name: Flutter unit and widget tests
         run: |
-          go test ./...
+          set -o pipefail
           cd mobile/trial
           flutter pub get
-          flutter test
+          flutter test --reporter expanded 2>&1 | tee "$RUNNER_TEMP/flutter-tests.log" || {
+            python3 "$GITHUB_WORKSPACE/.github/scripts/test-error.py" "$RUNNER_TEMP/flutter-tests.log"
+            exit 1
+          }
       - name: enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

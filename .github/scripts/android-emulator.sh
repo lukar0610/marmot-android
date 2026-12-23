@@ -76,14 +76,7 @@ report_failure() {
   cat "$RUNNER_TEMP/tunnel-test.log"
   adb logcat -d -s 'YamabikoVpn:*' 'YamabikoCore:*' 'AndroidRuntime:E' 2>/dev/null | tail -120 || true
   # Expose the failed assertion in the check annotation, not just the log.
-  python3 - "$RUNNER_TEMP/tunnel-test.log" <<'PY'
-import pathlib, re, sys
-lines = pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines()
-start = next((i for i, line in enumerate(lines) if re.search(
-    r'EXCEPTION CAUGHT|Expected:|Error:|Unhandled exception', line)), max(0, len(lines)-12))
-message = '\n'.join(lines[start:start+20])[:1800] or 'No output from flutter test'
-print('::error title=Android tunnel test::' + message.replace('%', '%25').replace('\n', '%0A'))
-PY
+  python3 "$GITHUB_WORKSPACE/.github/scripts/test-error.py" "$RUNNER_TEMP/tunnel-test.log"
 }
 if [ "$UP" != 1 ]; then
   echo "::error::Flutter test did not signal readiness for the HTTP probe"
