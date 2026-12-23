@@ -1,0 +1,61 @@
+name: apk
+
+# The release APKs, one per ABI, as workflow artifacts. Building them here
+# keeps a phone from needing a Go toolchain: the core is bound with gomobile
+# and the Flutter app goes around it the same way android.yml does for the
+# emulator test.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master, main]
+    paths:
+      - "mobile/**"
+      - "go.mod"
+      - "go.sum"
+      - ".github/workflows/apk.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.47.1
+          cache: true
+      - name: the core, bound for Android
+        run: |
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          go install golang.org/x/mobile/cmd/gobind@latest
+          go get golang.org/x/mobile/bind@latest
+          "$(go env GOPATH)/bin/gomobile" init
+          mkdir -p mobile/trial/packages/yamabiko_core/android/libs
+          CGO_ENABLED=0 "$(go env GOPATH)/bin/gomobile" bind -target=android -androidapi 24 \
+            -o mobile/trial/packages/yamabiko_core/android/libs/yamabiko.aar ./mobile
+          ls -la mobile/trial/packages/yamabiko_core/android/libs/yamabiko.aar
+          # go get has moved the checkout's go.mod/go.sum to what x/mobile asks
+          # for; the build after this is from the two files as committed.
+          git checkout -- go.mod go.sum
+      - name: flutter build apk
+        run: |
+          cd mobile/trial
+          flutter pub get
+          flutter build apk --release --split-per-abi
+          ls -la build/app/outputs/flutter-apk/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: marmot-android-apk
+          path: mobile/trial/build/app/outputs/flutter-apk/*.apk
+          if-no-files-found: error
