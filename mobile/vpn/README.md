@@ -1,10 +1,13 @@
 # yamabiko as a VPN on iOS
 
-**State: written and compiled, and not run.** The Go side is tested on a
-desktop (below). The Swift side is compiled and linked, unsigned, by the
-continuous build, which is the only Mac it has met. Nothing in this
-directory has run on a phone, or in a simulator, which has no VPN services.
-Take it as source to build from and to correct, not as an application.
+**State: written, compiled, and run on one phone.** The Go side is tested on
+a desktop (below). The Swift side is compiled and linked, unsigned, by the
+continuous build. On 2026-12-23 the unsigned package, with the entitlements
+below fakesigned in, was installed on a phone with TrollStore and the tunnel
+carried traffic: the exit saw the session, some eleven flows, and about
+49 Mbit/s down over a five-second sample. That is one phone and a short run;
+memory over time, sleep and wake, a change of network and battery are still
+unchecked. It has not run in a simulator, which has no VPN services.
 
 The trial beside it (`../trial`) runs the proxy inside one application and
 carries that application's own fetches. This is the other thing: the
@@ -74,7 +77,8 @@ inside the tunnel with its answer back at the desk, the control plane asked
 without a port. `-run RunTunnelCarriesIPv6` is the same with IPv6 carried
 (`route.ipv6 = "tunnel"`): the adapter told its IPv6 address, a page over
 IPv6. The extension's part of that, giving the adapter the address, is in
-the Swift as of this change and has not met the continuous build yet. The second makes the calls the extension makes, in its
+the Swift, which the continuous build compiled and linked with 300.04; like
+the rest of it, it has not run. The second makes the calls the extension makes, in its
 order. `GOOS=ios go build ./mobile ./internal/yamabiko` passes, and the
 Swift is written against the header gobind generates from package `mobile`.
 
@@ -85,9 +89,9 @@ the framework, and nothing more.
 
 Not checked by anyone:
 
-- anything on a device: the VPN configuration being installed, packets
-  flowing, the excluded routes being taken, memory under the system's
-  allowance, sleep and wake, a change of network, battery;
+- on a device beyond the short run above: the excluded routes being taken,
+  memory under the system's allowance over time, sleep and wake, a change of
+  network, battery;
 - memory above all. Developers report that the system stops a packet tunnel
   extension at about 50 MB. The Go runtime is told to keep within 36 MB
   (`Shared.memoryLimitMB`), a guess. The stream layer lets a peer send up to
@@ -130,6 +134,20 @@ The unsigned package from that build is on the release page
 sign: with identifiers of their own on the application and its extension,
 and a profile for each that carries the Network Extensions entitlement.
 Unsigned, a phone does not install it.
+
+One thing that build must not leave out: with signing off, neither binary
+carries the entitlements its target declares, so the package as first
+published installed under TrollStore -- which keeps whatever entitlements a
+binary carries -- and the system then refused to make the VPN. The
+continuous build therefore fakesigns the declared entitlements in with ldid
+before packing:
+
+    ldid -SApp/App.entitlements Payload/YamabikoVPN.app/YamabikoVPN
+    ldid -STunnel/Tunnel.entitlements \
+      Payload/YamabikoVPN.app/PlugIns/YamabikoTunnel.appex/YamabikoTunnel
+
+Signing the package with a developer identity afterwards signs over them,
+as before.
 
 ## The configuration
 

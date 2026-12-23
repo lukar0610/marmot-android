@@ -127,13 +127,14 @@ func pathsJSON(paths []link.PathStat) []map[string]any {
 // fails fast. quit, when there is one, ends yamabiko as an interrupt would
 // (POST /quit): the panel has no other way to stop a core it started with
 // rights it does not have itself.
-func runControl(addr string, cli relay.Transport, exits []string, cfgPath string, engine *appengine.Engine, ns *netstack.Engine, desk *names.Desk, quit func()) (func(), error) {
-	ln, err := net.Listen("tcp", addr)
+func runControl(addr string, cli relay.Transport, exits []string, cfgPath string, engine *appengine.Engine, ns *netstack.Engine, desk *names.Desk, quit func()) (stop func(), where string, err error) {
+	ln, where, err := controlListen(addr, cfgPath)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	srv := &http.Server{
 		Handler:           newControl(cli, exits, cfgPath, engine, ns, desk, quit, nil, nil),
+		ConnContext:       markSocket,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      20 * time.Second, // subscription fetch is bounded to 15s
@@ -149,7 +150,8 @@ func runControl(addr string, cli relay.Transport, exits []string, cfgPath string
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(ctx)
-	}, nil
+		ln.Close() // and a socket's file with it, now: Serve may not have begun to close it
+	}, where, nil
 }
 
 // newControl is the control plane without its listener: what answers the
@@ -440,7 +442,7 @@ func newControl(cli relay.Transport, exits []string, cfgPath string, engine *app
 			// The write and the reload under one lock: two saves at once leave
 			// the desk on the rules of the file that won.
 			configMu.Lock()
-			err = conf.WriteFileAtomic(cfgPath, b, 0o600)
+			err = writeFileAtomic(cfgPath, b, 0o600)
 			note := ""
 			if err == nil {
 				note = reloadNames(d)
@@ -510,7 +512,7 @@ func newControl(cli relay.Transport, exits []string, cfgPath string, engine *app
 				http.Error(w, "composed config invalid: "+err.Error(), http.StatusBadRequest)
 				return
 			}
-			if err := conf.WriteFileAtomic(cfgPath, []byte(toml), 0o600); err != nil {
+			if err := writeFileAtomic(cfgPath, []byte(toml), 0o600); err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
@@ -597,7 +599,7 @@ func newControl(cli relay.Transport, exits []string, cfgPath string, engine *app
 			http.Error(w, "composed config invalid: "+err.Error(), http.StatusBadRequest)
 			return
 		}
-		if err := conf.WriteFileAtomic(cfgPath, []byte(toml), 0o600); err != nil {
+		if err := writeFileAtomic(cfgPath, []byte(toml), 0o600); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -880,7 +882,7 @@ func decodeJSONStrict(b []byte, dst any) error {
 // and Origin signals (a native GUI / curl sends neither and is unaffected).
 func localGuard(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !loopbackAddr(r.RemoteAddr) {
+		if r.Context().Value(viaSocket{}) == nil && !loopbackAddr(r.RemoteAddr) {
 			http.Error(w, "control plane is loopback-only", http.StatusForbidden)
 			return
 		}

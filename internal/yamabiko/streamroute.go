@@ -157,7 +157,7 @@ func (r *streamRouter) dial(network, addr, local string) (net.Conn, error) {
 		return nil, errors.New("yamabiko: no streams for " + network)
 	}
 	if r.meter != nil {
-		proto, l, rm := flowOf(network, local, addr)
+		proto, l, rm := flowProto(network, local, addr)
 		return &meterConn{Conn: c, m: r.meter, host: hostOnly(addr), route: traffic.RouteProxy, proto: proto, local: l, remote: rm, sni: true}, nil
 	}
 	return c, nil

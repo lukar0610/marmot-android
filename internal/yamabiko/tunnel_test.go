@@ -272,7 +272,7 @@ auto = false
 	binary.BigEndian.PutUint16(v6[42:], 443)
 	v6[52], v6[53] = 5<<4, 0x02 // a SYN
 	r.phone.out <- v6
-	waitFor(t, "a reset for the IPv6 connection", func() bool {
+	waitUntil(t, "a reset for the IPv6 connection", 3*time.Second, func() bool {
 		return r.phone.got(func(p []byte) bool { return len(p) == 60 && p[0]>>4 == 6 && p[6] == 6 && p[53]&0x04 != 0 })
 	})
 
