@@ -195,22 +195,7 @@ func resolveNodes(ctx context.Context, nodes []subscribe.Node, active string) []
 		wg.Add(1)
 		go func(server string) {
 			defer wg.Done()
-			host, port, err := net.SplitHostPort(server)
-			if err != nil {
-				return
-			}
-			ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-			if err != nil || len(ips) == 0 {
-				return
-			}
-			ip := ips[0]
-			for _, c := range ips {
-				if c.Unmap().Is4() {
-					ip = c
-					break
-				}
-			}
-			a, err := net.ResolveUDPAddr("udp", net.JoinHostPort(ip.Unmap().String(), port))
+			a, err := resolveNodeAddr(ctx, server)
 			if err != nil {
 				return
 			}
@@ -221,4 +206,28 @@ func resolveNodes(ctx context.Context, nodes []subscribe.Node, active string) []
 	}
 	wg.Wait()
 	return out
+}
+
+// resolveNodeAddr keeps DNS within the caller's deadline, preferring IPv4 as
+// ResolveUDPAddr does for a host with addresses of both families.
+func resolveNodeAddr(ctx context.Context, server string) (*net.UDPAddr, error) {
+	host, port, err := net.SplitHostPort(server)
+	if err != nil {
+		return nil, err
+	}
+	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if err != nil {
+		return nil, err
+	}
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("no addresses for %q", host)
+	}
+	ip := ips[0]
+	for _, c := range ips {
+		if c.Unmap().Is4() {
+			ip = c
+			break
+		}
+	}
+	return net.ResolveUDPAddr("udp", net.JoinHostPort(ip.Unmap().String(), port))
 }

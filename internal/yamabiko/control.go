@@ -692,7 +692,21 @@ func newControl(cli relay.Transport, exits []string, cfgPath string, engine *app
 					if n.Transport == yamabikoTransportTCP && n.SNI != "" && n.Look == "" {
 						tlsConf = streamconn.ClientTLSConfig(n.SNI, insecureTLS)
 					}
-					if rtt, err := relay.Probe(ctx, n.Server, pcfg, n.Transport, tlsConf); err == nil {
+					var rtt time.Duration
+					var err error
+					if n.Via != "" {
+						// A reply from the first relay alone doesn't prove the exit works.
+						first, resolveErr := resolveNodeAddr(ctx, n.Server)
+						if resolveErr != nil || ctx.Err() != nil {
+							continue
+						}
+						hop := pcfg
+						hop.PSK = pskFor(n.Via)
+						rtt, err = relay.ProbeVia(ctx, first, hop, pcfg)
+					} else {
+						rtt, err = relay.Probe(ctx, n.Server, pcfg, n.Transport, tlsConf)
+					}
+					if err == nil {
 						out[job.i].RTTms = rtt.Milliseconds()
 						out[job.i].OK = true
 					}

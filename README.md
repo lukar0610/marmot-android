@@ -6,6 +6,8 @@
 
 基于 [yamabiko](https://github.com/AFK-in-RL/yamabiko) 的安卓客户端。核心的完整文档：[简体中文](README.zh.md) · [English](README.upstream.md) · [日本語](README.ja.md)。Jetpack Compose 界面 + Flutter 业务层 + Kotlin `VpnService`：TUN 的每个包直接送进 gomobile 绑定的 Go 核心（`mobile.StartTunnel` / `PacketFlow`），不经过 tun2socks，也没有本地 SOCKS 中转。
 
+**服务端兼容性**：当前使用 [tsubasa 310.34 及后续修复](https://github.com/AFK-in-RL/tsubasa/commit/f3882286a0446d413aa561b6dbb4f5609ac47909)，握手协议仍为 v2，可连接 310 系列服务端。如果日志显示 `the peer speaks 1 to 1, this build 2 to 2`，请将旧服务端升级到 310 系列。
+
 ## 切换界面风格
 
 进入 **设置 → 界面风格**，点选后立即生效，下次启动沿用。切换外观不会切换节点或重启 VPN。原生界面覆盖仪表盘、流量、节点、设置四个标签页。导入链接、订阅管理、节点编辑、分流、分应用代理、目的地、直连候选、流量明细、日志和更新等详情页使用同一套 Compose 主题，返回时保留原标签页。
