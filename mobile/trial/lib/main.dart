@@ -8,6 +8,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_state.dart';
+import 'compose_shell.dart';
 import 'design.dart';
 import 'glass.dart';
 import 'pages/nodes_page.dart';
@@ -25,6 +26,7 @@ Future<void> main() async {
   AppState.instance.themeMode = sp.getString('theme') ?? 'auto';
   AppState.instance.palette = sp.getString('palette') ?? 'nozomi';
   await Design.instance.load();
+  await ShellStyle.initialize(sp);
   runApp(const YamabikoApp());
   AppState.instance.load();
 }
@@ -110,7 +112,7 @@ class _YamabikoAppState extends State<YamabikoApp> with WidgetsBindingObserver {
           ),
           child: child!,
         ),
-        home: const MainShell(),
+        home: const ComposeShell(classic: MainShell()),
       ),
     );
   }

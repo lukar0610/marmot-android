@@ -4,9 +4,25 @@
   <img src="docs/icon.png" width="128" alt="Marmot icon">
 </p>
 
-基于 [yamabiko](https://github.com/AFK-in-RL/yamabiko) 的安卓客户端。核心的完整文档：[简体中文](README.zh.md) · [English](README.upstream.md) · [日本語](README.ja.md)。Flutter 界面 + Kotlin `VpnService`：TUN 的每个包直接送进 gomobile 绑定的 Go 核心（`mobile.StartTunnel` / `PacketFlow`），不经过 tun2socks，也没有本地 SOCKS 中转。
+基于 [yamabiko](https://github.com/AFK-in-RL/yamabiko) 的安卓客户端。核心的完整文档：[简体中文](README.zh.md) · [English](README.upstream.md) · [日本語](README.ja.md)。Jetpack Compose 主界面 + Flutter 业务层与详情页 + Kotlin `VpnService`：TUN 的每个包直接送进 gomobile 绑定的 Go 核心（`mobile.StartTunnel` / `PacketFlow`），不经过 tun2socks，也没有本地 SOCKS 中转。
 
-![仪表盘](docs/screenshots/app-dashboard.png)
+## 切换界面风格
+
+进入 **设置 → 界面风格**，点选后立即生效，下次启动沿用。切换外观不会切换节点或重启 VPN。原生界面覆盖仪表盘、流量、节点、设置四个标签页。节点编辑、导入、订阅、分流、流量明细和日志等详情页继续使用 Flutter，共享主题、配色与设计参数。
+
+| 风格 | 主要区别 |
+| --- | --- |
+| [Material 3 Expressive](https://m3.material.io/)（默认） | 动态配色、分段按钮、Material 导航栏 |
+| [ColorOS 17 · COUI](https://github.com/ItosEO/COUI-Kit) | 胶囊按钮、分段控件、开关和滑杆；Android 12 起可选 |
+| [HyperOS 4 · Miuix](https://github.com/compose-miuix-ui/miuix) | 大标题、紧凑卡片与 Miuix 底栏、开关和按钮 |
+| [Mochi](https://github.com/feice11/mochi-compose) | 弹性控件、大圆角和可滑动的标签栏 |
+| [Liquid Glass](https://github.com/Kyant0/AndroidLiquidGlass) | 半透明卡片、渐变背景和悬浮底栏；Android 12 起支持底栏模糊，13 起支持折射 |
+| 唱片 | 受 [Gramophone](https://github.com/FoedusProgramme/Gramophone) 启发，连接时仪表盘上的唱片旋转 |
+| 经典 Flutter | 恢复原有界面；也可从这里的设置切回 Compose |
+
+**设置 → 外观与主题** 可切换明暗模式、选择主题色。Compose 通过 [MaterialKolor](https://github.com/jordond/MaterialKolor) 生成配色；在「设计参数」中可调圆角、间距、字号和阴影。Liquid Glass 下还可调整底栏模糊强度或关闭玻璃效果。
+
+在 **节点** 页拖动左侧手柄即可排序，松手后保存。不改变当前连接的节点。排序基于 [Reorderable](https://github.com/Calvin-LL/Reorderable)，搜索时需先清空筛选；使用读屏时可在手柄上选择「上移」或「下移」。
 
 ## 能做什么
 
@@ -15,14 +31,14 @@
 - **分流**：`规则模式` / `全局模式` 一键切换。域名规则（后缀 / 域名 / 关键词 → 直连 / 隧道 / 拦截 / 通道）+ 域名试查 + 最近判定 + 实时连接。常驻规则包：10 个 Loyalsoldier 列表（广告拦截 216,499、GFW 4,493、代理常用 26,858、国内域名直连 108,294、Apple / Google / iCloud / 内网 / GreatFire / 非中国 TLD，共 35.7 万条），首次打开自动下载、每天检查更新；国内网段 4,100+ 条直连，7 天自动更新。自定义规则集可从 URL 导入 YAML / Clash / dnsmasq / 纯域名 / IPv4 CIDR，支持按条开关、24h 刷新，出口可选直连 / 隧道 / 拦截。
 - **分应用代理**：不启用 / 仅选中 / 排除选中，从系统应用列表里勾；下次连接生效。
 - **流量账本**：流量页可切 日 / 周 / 月（账本保留 30 天明细）；今日流量、流量分布、域名排行（最多 200 条，带搜索）、应用排行、直连候选（一键「设为直连」）、直连节省、时段分布。
-- **多节点 / 订阅**：节点列表（选点、复制分享链接、编辑参数、左滑删除）、`tsubasa://` 链接导入、订阅 URL 拉取、节点测速（经隧道下载 10 MB）。
-- **外观**：浅色 / 深色 / 跟随系统；7 套配色；默认液体玻璃材质（呼吸光斑背景、毛玻璃卡片、悬浮玻璃底栏），「设计参数」可以现场调圆角、间距、字号、模糊、阴影、开关玻璃。
+- **多节点 / 订阅**：节点列表（选点、复制分享链接、编辑参数、拖动排序、菜单删除）、`tsubasa://` 链接导入、订阅 URL 拉取、节点测速（经隧道下载 10 MB）。
+- **外观**：浅色 / 深色 / 跟随系统；7 套配色；六种 Compose 风格和经典 Flutter 界面，「设计参数」可以现场调圆角、间距、字号、模糊、阴影、开关玻璃。
 - **省电**：连接空闲时 TUN 读循环用 poll() 睡眠（之前空转吃满一个核）；呼吸光斑只在屏幕上时跑（8 fps），退后台停表；退到后台停止轮询，熄屏时 VPN 服务里的循环放慢；安卓上每条上传流的发送缓冲封顶 1 MiB。
 - **吞吐**：TUN 读循环按批最多 128 包，一次 JNI 交给 Go 核心；前台 1 s 刷新，后台 15 s，仅降辅助心跳，数据面不降速。
 - **快捷设置**：Android 控制中心磁贴可直接开关 VPN；没有配置时自动打开 App。
 - **诊断**：诊断日志、域名试查、IP 归属查询（ip-api，可关）、检查更新（GitHub Releases）。
 
-## 截图
+## 截图（经典 Flutter）
 
 | 仪表盘 | 流量 |
 | --- | --- |
@@ -43,7 +59,7 @@
 
 ## 从源码构建
 
-需要 Go 1.27.3、JDK 17、Android SDK（platform 36、build-tools 36.0.0）、Flutter 3.50.x；`CGO_ENABLED=0`，不需要 NDK。
+本分支使用 GitHub Actions：[apk](.github/workflows/apk.yml) 构建各 ABI 的 APK，产物名为 `marmot-android-apk`；[android](.github/workflows/android.yml) 运行测试和模拟器检查。工作流使用 `go.mod` 指定的 Go 版本、JDK 17、Android SDK `platforms;android-37.2` 和 Flutter 3.47.1。
 
 1. 构建 Go 核心 AAR（在仓库根目录）：
 
@@ -59,8 +75,8 @@
 
 ## 代码在哪
 
-- `mobile/trial/lib/` —— Flutter 界面：`main.dart`（四标签 + 悬浮底栏）、`pages/`（仪表盘 / 流量 / 代理 / 设置，以及分流规则、分应用代理、订阅等子页）、`app_state.dart`、`models.dart`、`theme.dart`、`design.dart`、`widgets.dart`、`glass.dart`。
-- `mobile/trial/android/` —— `YamabikoVpnService.kt`（TUN → 核心）、`MainActivity`。
+- `mobile/trial/lib/` —— `shell_style.dart`（风格选择）、`compose_shell.dart`（状态和操作桥）、`main.dart`（入口和经典界面）、`pages/`（仪表盘 / 流量 / 代理 / 设置，以及分流规则、分应用代理、订阅等子页）、`app_state.dart`、`models.dart`、`theme.dart`、`design.dart`、`widgets.dart`、`glass.dart`。
+- `mobile/trial/android/` —— `MainActivity.kt` 承载 Flutter 和 Compose；`MarmotShell.kt`、`ShellTheme.kt`、`ColorOs.kt`、`Overview.kt`、`Nodes.kt`、`Preferences.kt` 实现原生主界面；`YamabikoVpnService.kt` 连接 TUN 和核心。
 - `mobile/trial/packages/yamabiko_core/` —— Go 核心的 MethodChannel 桥。
 - `mobile/trial/tool/` —— AAR 构建脚本、更新清单脚本。
 - `internal/`、`cmd/`、`gui/` —— 上游 yamabiko 的共享核心与桌面面板，未改动。

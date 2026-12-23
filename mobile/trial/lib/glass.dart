@@ -14,6 +14,7 @@ import 'package:flutter/services.dart';
 
 import 'design.dart';
 import 'theme.dart';
+import 'shell_style.dart';
 
 /// Blur sigma behind every frosted surface.
 const double kGlassBlur = 18;
@@ -126,7 +127,9 @@ class GlassSurface extends StatelessWidget {
       builder: (context, _) {
         final t = Design.instance.tokens;
         final dark = Theme.of(context).brightness == Brightness.dark;
-        final rr = radius * t.radius;
+        // Secondary routes keep the selected shell's shape and material.
+        final style = ShellStyle.current.value;
+        final rr = radius * t.radius * ShellStyle.cardRadius / 26;
         final r = BorderRadius.circular(rr);
         // The soft two-layer lift of the reference cards: a tight contact
         // shadow and a wide, quiet one — never a hard drop shadow.
@@ -164,7 +167,7 @@ class GlassSurface extends StatelessWidget {
                   spreadRadius: -6,
                 ),
               ];
-        if (!t.glass) {
+        if (!t.glass || (style != 'classic' && style != 'glass')) {
           // Flat surface: tone alone separates the card from the page. The
           // body is a Material so ListTiles inside keep their ink on it.
           return Padding(

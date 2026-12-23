@@ -8,6 +8,12 @@ This repository is a derivative of **AFK-in-RL/yamabiko**.
 
 ## Changes
 
+- The Android client now has a Jetpack Compose shell with switchable themes,
+  integrated with the Flutter state and detail routes. It uses COUI-Kit,
+  miuix, mochi-compose, Backdrop, MaterialKolor, Reorderable and Material 3.
+  The record theme draws its own artwork, inspired by Gramophone. See the
+  [Android README](README.md) for project links and platform requirements.
+
 Changes are confined to the trial Flutter application under `mobile/trial/`,
   the Android binding files, and the upstream adapter-mode files pulled in
   from the same project (see below). Upstream commits `1260c46`..`b472332`

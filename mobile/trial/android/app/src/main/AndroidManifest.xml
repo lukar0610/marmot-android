@@ -2,7 +2,8 @@
     xmlns:tools="http://schemas.android.com/tools">
     <!-- hev-socks5-tunnel's AAR declares minSdk 29; its code is native and
          the Java side only calls into JNI, so keep installing on 24+. -->
-    <uses-sdk tools:overrideLibrary="hev.socks5.tunnel" />
+    <!-- COUI is isolated behind an API 31 gate in ColorOs.kt. -->
+    <uses-sdk tools:overrideLibrary="hev.socks5.tunnel,com.itos.coui" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

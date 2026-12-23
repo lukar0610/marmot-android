@@ -26,6 +26,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:yamabiko_core/yamabiko_core.dart';
 import 'package:yamabiko_trial/app_state.dart';
 import 'package:yamabiko_trial/main.dart';
+import 'package:yamabiko_trial/shell_style.dart';
 import 'package:yamabiko_trial/models.dart';
 import 'package:yamabiko_trial/widgets.dart';
 
@@ -127,6 +128,23 @@ void main() {
             '${AppState.instance.stats?.bytesDown} from $before)',
         limit: const Duration(seconds: 120),
       );
+
+      // Exercise the real Activity and each native theme while the service is
+      // running. Flutter finders only see the classic shell, not ComposeView.
+      final session = AppState.instance.connectedAt;
+      await ShellStyle.initialize(sp);
+      expect(ShellStyle.sdk, greaterThan(0));
+      for (final style in ShellStyle.choices.keys) {
+        await ShellStyle.select(style);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 650));
+        expect(ShellStyle.current.value, style);
+        expect(AppState.instance.connectedAt, session);
+        expect(await YamabikoCore.tunnelRunning(), isTrue);
+      }
+      await ShellStyle.select('classic');
+      await tester.pump();
+      expect(find.byIcon(Icons.stop_rounded), findsOneWidget);
 
       // Switching the split while connected rebuilds the tunnel with the new
       // configuration: the control shows the new mode and the tunnel, torn

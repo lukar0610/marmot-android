@@ -40,6 +40,8 @@ jobs:
           channel: stable
           flutter-version: 3.47.1
           cache: true
+      - name: Android platform for Compose
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.2"'
       - name: the core, bound for Android
         run: |
           go install golang.org/x/mobile/cmd/gomobile@latest

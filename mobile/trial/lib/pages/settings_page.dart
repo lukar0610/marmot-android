@@ -7,6 +7,7 @@
 import 'package:flutter/material.dart';
 
 import '../app_state.dart';
+import '../shell_style.dart';
 import '../theme.dart';
 import '../update_ui.dart';
 import '../widgets.dart';
@@ -46,6 +47,15 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
                   children: [
                     const _SectionLabel('外观与主题'),
+                    if (ShellStyle.sdk > 0)
+                      AppCard(
+                        child: ListTile(
+                          title: const Text('界面风格'),
+                          subtitle: const Text('经典 Flutter · 切换至原生 Compose'),
+                          trailing: const Icon(Icons.chevron_right),
+                          onTap: () => ShellStyle.choose(context),
+                        ),
+                      ),
                     AppCard(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,

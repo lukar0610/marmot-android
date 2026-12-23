@@ -535,9 +535,31 @@ class AppState extends ChangeNotifier {
     if (index == activeIndex && conn == ConnState.connected) restart();
   }
 
+  // Moving a row is not a node switch: keep the selected object, including
+  // when another node has the same name and address. Never restart the VPN.
+  Future<void> moveNode(int from, int to) async {
+    if (from == to ||
+        from < 0 ||
+        to < 0 ||
+        from >= nodes.length ||
+        to >= nodes.length)
+      return;
+    nodes.insert(to, nodes.removeAt(from));
+    if (activeIndex == from) {
+      activeIndex = to;
+    } else if (from < activeIndex && activeIndex <= to) {
+      activeIndex--;
+    } else if (to <= activeIndex && activeIndex < from) {
+      activeIndex++;
+    }
+    notifyListeners();
+    await _persist();
+  }
+
   Future<void> removeNode(int index) async {
     if (index < 0 || index >= nodes.length) return;
     nodes.removeAt(index);
+    if (index < activeIndex) activeIndex--;
     if (activeIndex >= nodes.length) {
       activeIndex = nodes.isEmpty ? 0 : nodes.length - 1;
     }

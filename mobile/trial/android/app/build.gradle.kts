@@ -1,12 +1,17 @@
 plugins {
     id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
 
 android {
     namespace = "dev.yamabiko.yamabiko_trial"
-    compileSdk = flutter.compileSdkVersion
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
+    buildFeatures { compose = true }
     ndkVersion = "28.2.13676358"
 
     compileOptions {
@@ -49,6 +54,21 @@ flutter {
 }
 
 dependencies {
+    implementation("androidx.fragment:fragment-ktx:1.8.9")
+    implementation("org.jetbrains.kotlinx:kotlinx-collections-immutable:0.5.2")
+    implementation("androidx.compose.ui:ui:1.13.0")
+    implementation("androidx.compose.foundation:foundation:1.13.0")
+    implementation("androidx.compose.material3:material3:1.5.0")
+    implementation("androidx.compose.material:material-icons-core:1.7.8")
+    implementation("io.github.itoseo:coui:17.0.2")
+    // Keep the MaterialKolor utilities ABI shared by miuix and Mochi, and
+    // the Backdrop ABI used internally by Mochi.
+    implementation("top.yukonga.miuix.kmp:miuix-ui:0.9.3")
+    implementation("io.github.feice11:mochi-compose:0.6.6")
+    implementation("io.github.kyant0:backdrop:1.0.6")
+    implementation("com.materialkolor:material-kolor:4.1.1")
+    implementation("sh.calvin.reorderable:reorderable:3.1.0")
+
     // The Go core AAR. The yamabiko_core plugin compiles against it with
     // compileOnly (a library module cannot package a local .aar into itself),
     // so the application module carries the same file into the final APK.
