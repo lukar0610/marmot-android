@@ -33,6 +33,16 @@ adb shell chmod 755 /data/local/tmp/httpget
 # keep granting it while the test's own install runs.
 flutter build apk --debug
 adb install -r build/app/outputs/flutter-apk/app-debug.apk
+
+# SystemUI falls back to App info if the tile long-press intent has no handler.
+pkg=dev.yamabiko.yamabiko_trial
+tile_target=$(adb shell cmd package resolve-activity --components \
+  -a android.service.quicksettings.action.QS_TILE_PREFERENCES -p "$pkg" | tr -d '\r')
+if [[ "$tile_target" != "$pkg/.MainActivity" && "$tile_target" != "$pkg/$pkg.MainActivity" ]]; then
+  echo "Unexpected Quick Settings long-press target: $tile_target" >&2
+  exit 1
+fi
+
 adb shell appops set dev.yamabiko.yamabiko_trial ACTIVATE_VPN allow
 ( for _ in $(seq 1 90); do
     adb shell appops set dev.yamabiko.yamabiko_trial ACTIVATE_VPN allow 2>/dev/null || true
