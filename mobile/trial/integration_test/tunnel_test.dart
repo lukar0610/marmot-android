@@ -18,6 +18,7 @@
 // TUNNEL_UP is printed once connected, for the caller that fetches PAGE from
 // another process then; the test waits for the tunnel's byte counters to move.
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -33,6 +34,7 @@ import 'package:yamabiko_trial/widgets.dart';
 const exitAt = String.fromEnvironment('EXIT');
 const password = String.fromEnvironment('PASSWORD');
 const pageBytes = int.fromEnvironment('PAGE_BYTES');
+const readyId = int.fromEnvironment('READY_ID');
 
 /// Pumps frames until [done] says so, for [limit] at most.
 Future<void> pumpUntil(
@@ -87,6 +89,10 @@ void main() {
       // depend on the runner's internet, the tunnel is the thing under test.
       await sp.setBool('ipLookup', false);
 
+      // Start on the Flutter dashboard: Flutter finders cannot see ComposeView.
+      await sp.setString('shellStyle', 'classic');
+      await ShellStyle.initialize(sp);
+      expect(ShellStyle.sdk, greaterThan(0), reason: 'Android shell bridge');
       AppState.instance.themeMode = 'light';
       AppState.instance.palette = 'yamabiko';
       await tester.pumpWidget(const YamabikoApp());
@@ -105,15 +111,28 @@ void main() {
       await tester.pump();
       await pumpUntil(
         tester,
-        () => AppState.instance.conn == ConnState.connected,
-        why: 'the tunnel did not come up',
+        () =>
+            AppState.instance.conn == ConnState.connected &&
+            find.byIcon(Icons.stop_rounded).evaluate().isNotEmpty &&
+            AppState.instance.stats != null,
+        why: 'the tunnel or its first stats sample did not become ready',
         limit: const Duration(seconds: 90),
       );
       expect(await YamabikoCore.tunnelRunning(), isTrue);
       expect(find.byIcon(Icons.stop_rounded), findsOneWidget);
       // The run page's byte counter before the page is fetched from outside.
       final before = AppState.instance.stats?.bytesDown ?? 0;
-      // Tell the caller it may now fetch the page from another process.
+      // Signal only after taking the baseline. The VPN service's log precedes
+      // the first stats sample; fetching on that log can put the entire test
+      // response in `before`. Manual runs can still use TUNNEL_UP below.
+      if (readyId != 0) {
+        final dir = await YamabikoCore.filesDir();
+        final marker = File('$dir/tunnel-ready-$readyId');
+        await marker.create();
+        addTearDown(() async {
+          if (await marker.exists()) await marker.delete();
+        });
+      }
       // ignore: avoid_print
       print('TUNNEL_UP');
 
@@ -132,9 +151,8 @@ void main() {
       // Exercise the real Activity and each native theme while the service is
       // running. Flutter finders only see the classic shell, not ComposeView.
       final session = AppState.instance.connectedAt;
-      await ShellStyle.initialize(sp);
-      expect(ShellStyle.sdk, greaterThan(0));
       for (final style in ShellStyle.choices.keys) {
+        debugPrint('Testing shell: $style');
         await ShellStyle.select(style);
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 650));
@@ -143,7 +161,12 @@ void main() {
         expect(await YamabikoCore.tunnelRunning(), isTrue);
       }
       await ShellStyle.select('classic');
-      await tester.pump();
+      await pumpUntil(
+        tester,
+        () => find.byIcon(Icons.stop_rounded).evaluate().isNotEmpty,
+        why: 'the classic dashboard did not remount after switching themes',
+        limit: const Duration(seconds: 15),
+      );
       expect(find.byIcon(Icons.stop_rounded), findsOneWidget);
 
       // Switching the split while connected rebuilds the tunnel with the new

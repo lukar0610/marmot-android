@@ -50,32 +50,44 @@ adb shell appops set dev.yamabiko.yamabiko_trial ACTIVATE_VPN allow
   done ) &
 GRANT_PID=$!
 
-flutter test integration_test/tunnel_test.dart -d emulator-5554 \
+READY_ID=$(date +%s%N)
+flutter test integration_test/tunnel_test.dart -d emulator-5554 --reporter expanded \
+  --dart-define=READY_ID="$READY_ID" \
   --dart-define=EXIT=10.0.2.2:15300 \
   --dart-define=PASSWORD=ci-only-for-this-run \
   --dart-define=PAGE="$PAGE" \
   --dart-define=PAGE_BYTES=262144 > "$RUNNER_TEMP/tunnel-test.log" 2>&1 &
 TEST_PID=$!
 
-# Where the tunnel is up is read off logcat, not the test's own print: when
-# the test's stdout is a file it can be buffered until the test ends, which
-# would hold the page back until its 120-second wait has already failed.
-# The service logs "tunnel up" the moment establish() returns.
-adb logcat -c 2>/dev/null || true
+# Wait for the test's baseline, not the earlier VPN establish() log or
+# buffered Flutter output. Only the debug app's UID can see its marker;
+# the actual HTTP request still runs as shell, via the system VPN.
 UP=0
 for _ in $(seq 1 240); do
-  if adb logcat -d -s YamabikoVpn:* 2>/dev/null | grep -q "tunnel up"; then
+  if adb shell run-as "$pkg" ls "files/tunnel-ready-$READY_ID" >/dev/null 2>&1; then
     UP=1
     break
   fi
-  grep -q TUNNEL_UP "$RUNNER_TEMP/tunnel-test.log" 2>/dev/null && { UP=1; break; }
   kill -0 $TEST_PID 2>/dev/null || break
   sleep 1
 done
 kill $GRANT_PID 2>/dev/null || true
-if [ "$UP" != 1 ]; then
+report_failure() {
   cat "$RUNNER_TEMP/tunnel-test.log"
-  adb logcat -d -s YamabikoVpn:* YamabikoCore:* 2>/dev/null | tail -120 || true
+  adb logcat -d -s 'YamabikoVpn:*' 'YamabikoCore:*' 'AndroidRuntime:E' 2>/dev/null | tail -120 || true
+  # Expose the failed assertion in the check annotation, not just the log.
+  python3 - "$RUNNER_TEMP/tunnel-test.log" <<'PY'
+import pathlib, re, sys
+lines = pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines()
+start = next((i for i, line in enumerate(lines) if re.search(
+    r'EXCEPTION CAUGHT|Expected:|Error:|Unhandled exception', line)), max(0, len(lines)-12))
+message = '\n'.join(lines[start:start+20])[:1800] or 'No output from flutter test'
+print('::error title=Android tunnel test::' + message.replace('%', '%25').replace('\n', '%0A'))
+PY
+}
+if [ "$UP" != 1 ]; then
+  echo "::error::Flutter test did not signal readiness for the HTTP probe"
+  report_failure
   exit 1
 fi
 
@@ -98,10 +110,9 @@ set +e
 wait $TEST_PID
 STATUS=$?
 set -e
-cat "$RUNNER_TEMP/tunnel-test.log"
 if [ $STATUS -ne 0 ]; then
-  echo "integration test failed: $STATUS"
-  adb logcat -d -s YamabikoVpn:* YamabikoCore:* 2>/dev/null | tail -120 || true
+  report_failure
   exit $STATUS
 fi
+cat "$RUNNER_TEMP/tunnel-test.log"
 echo "$OUT" | grep -q "^200 262144$"
