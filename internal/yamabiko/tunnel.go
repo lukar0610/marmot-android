@@ -423,6 +423,10 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 		}
 	}
 
+	// Do not hand StateDir back to the caller while a final save or a list
+	// update can still race cleanup or the next tunnel using the same files.
+	var writers sync.WaitGroup
+	defer func() { stop(); writers.Wait() }()
 	if desk != nil && listsBeside != "" {
 		// A program's own sockets do not go by an adapter of the system's, so
 		// the lists are asked for from inside the tunnel: their host's name of
@@ -430,8 +434,9 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 		// them and as packets where it does not.
 		if resolver := insideResolver(dnsOrNone(doc), nc.Probe); resolver.IsValid() {
 			dial := insideDial(inside, sys.own, live, resolver)
-			go keepLists(ctx, listKeeper{cfgPath: listsBeside, doc: doc, desk: desk,
-				client: &http.Client{Transport: &http.Transport{DialContext: dial, TLSClientConfig: listsTLS}}})
+			keeper := listKeeper{cfgPath: listsBeside, doc: doc, desk: desk,
+				client: &http.Client{Transport: &http.Transport{DialContext: dial, TLSClientConfig: listsTLS}}}
+			writers.Go(func() { keepLists(ctx, keeper) })
 		} else {
 			log.Print("yamabiko: names: lists named by address are not fetched: there is no resolver through the tunnel to ask for their hosts (dns is empty, and every probe resolver is one over HTTPS)")
 		}
@@ -460,7 +465,7 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 	// The ledger is written every 30 seconds, and once at the end, so a
 	// restart on the same day picks the day up where it was.
 	if trafficPath != "" {
-		go func() {
+		writers.Go(func() {
 			t := time.NewTicker(30 * time.Second)
 			defer t.Stop()
 			for {
@@ -472,7 +477,7 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 					_ = meter.Save(trafficPath)
 				}
 			}
-		}()
+		})
 	}
 	if ready != nil {
 		ready(settings, &Tunnel{control: newControl(live, live.names, "", nil, outside, desk, stop, meter, streams.DialContext)})

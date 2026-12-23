@@ -679,8 +679,19 @@ rules = ["list,https://example.com:%s/ads.txt,block", "list,near.txt,direct"]
 [names]
 auto = false
 `, srvConn.LocalAddr(), password, port), TunnelOptions{StateDir: state})
-	// Stop and wait before the temp dir goes: the ledger is written at the end.
-	defer r.stop()
+	// A restart must be able to read the final ledger as soon as RunTunnel returns.
+	defer func() {
+		if err := r.stop(); err != nil {
+			t.Errorf("stopping tunnel: %v", err)
+			return
+		}
+		data, err := os.ReadFile(filepath.Join(state, "traffic.json"))
+		if err != nil {
+			t.Errorf("reading final ledger: %v", err)
+		} else if !json.Valid(data) {
+			t.Error("invalid final ledger")
+		}
+	}()
 	way := func(name string) string {
 		_, body := r.tunnel.Control("GET", "/names/try?name="+name, nil)
 		var v struct{ Verdict string }

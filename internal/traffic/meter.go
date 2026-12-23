@@ -664,8 +664,10 @@ func (m *Meter) Save(path string) error {
 	m.mu.Lock()
 	m.rollLocked(m.now())
 	st := saved{Day: m.day, Hours: m.hours, Hosts: m.hosts, Names: m.names, Labels: m.labels, Apps: m.apps, History: m.history}
-	m.mu.Unlock()
+	// The saved maps and counters still alias the live ledger. Protect the
+	// encoding, but release the lock before doing any filesystem I/O.
 	b, err := json.Marshal(st)
+	m.mu.Unlock()
 	if err != nil {
 		return err
 	}
