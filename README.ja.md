@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-[English](README.md) | **日本語**
+[English](README.upstream.md) | **日本語** | [简体中文](README.zh.md)
 
 # yamabiko
 

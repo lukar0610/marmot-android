@@ -4,7 +4,7 @@
   <img src="docs/icon.png" width="128" alt="Marmot icon">
 </p>
 
-基于 [yamabiko](https://github.com/AFK-in-RL/yamabiko) 的安卓客户端。Flutter 界面 + Kotlin `VpnService`：TUN 的每个包直接送进 gomobile 绑定的 Go 核心（`mobile.StartTunnel` / `PacketFlow`），不经过 tun2socks，也没有本地 SOCKS 中转。
+基于 [yamabiko](https://github.com/AFK-in-RL/yamabiko) 的安卓客户端。核心的完整文档：[简体中文](README.zh.md) · [English](README.upstream.md) · [日本語](README.ja.md)。Flutter 界面 + Kotlin `VpnService`：TUN 的每个包直接送进 gomobile 绑定的 Go 核心（`mobile.StartTunnel` / `PacketFlow`），不经过 tun2socks，也没有本地 SOCKS 中转。
 
 ![仪表盘](docs/screenshots/app-dashboard.png)
 
