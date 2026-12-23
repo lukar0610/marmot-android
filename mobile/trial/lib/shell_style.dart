@@ -3,28 +3,25 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'design.dart';
+
 class ShellStyle {
   static const channel = MethodChannel('marmot/shell');
   static const _key = 'shellStyle';
   static final current = ValueNotifier<String>('classic');
+  static bool liquidGlass = false;
   static int sdk = 0;
 
   static Map<String, String> get choices => {
     'material': 'Material 3 Expressive',
     if (sdk >= 31) 'color': 'ColorOS 17 · COUI',
     'hyper': 'HyperOS 4 · Miuix',
-    'mochi': 'Mochi',
-    'glass': 'Liquid Glass',
-    'gramophone': 'Gramophone · 唱片',
     'classic': '经典 Flutter',
   };
 
   static double get cardRadius => switch (current.value) {
     'color' => 24,
     'hyper' => 18,
-    'mochi' => 32,
-    'glass' => 30,
-    'gramophone' => 14,
     _ => 26,
   };
 
@@ -41,7 +38,21 @@ class ShellStyle {
     }
     if (sdk == 0) return;
     final saved = prefs.getString(_key);
+    // The old glass skin used the design token (including its explicit off).
+    liquidGlass =
+        prefs.getBool('composeLiquidGlass') ??
+        (saved == 'glass' && Design.instance.tokens.glass);
+    if (const {'mochi', 'glass', 'gramophone'}.contains(saved)) {
+      await prefs.setBool('composeLiquidGlass', liquidGlass);
+      await prefs.setString(_key, 'material');
+    }
     current.value = choices.containsKey(saved) ? saved! : 'material';
+  }
+
+  static Future<void> setLiquidGlass(bool enabled) async {
+    liquidGlass = enabled;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('composeLiquidGlass', enabled);
   }
 
   static Future<void> select(String id) async {

@@ -28,11 +28,9 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.lens
-import kotlinx.collections.immutable.toImmutableList
 import top.yukonga.miuix.kmp.basic.NavigationBar as HyperBar
 import top.yukonga.miuix.kmp.basic.NavigationBarItem as HyperItem
-import ui.feice.mochi.basic.MochiTabBar
-import ui.feice.mochi.basic.MochiTabItem
+import ui.feice.mochi.effect.elastic.mochiPressDeform
 
 internal typealias Send = (String, Any?) -> Unit
 
@@ -86,14 +84,13 @@ internal fun MarmotShell(p: Panel, send: Send) {
     ShellTheme(p) {
         val skin = LocalSkin.current
         val colors = MaterialTheme.colorScheme
-        val glass = skin == Skin.Glass && p.yes("glass")
+        val glass = LocalGlass.current
+        val route = p.text("route")
         val backdrop = rememberLayerBackdrop()
         val pageBackground =
             when (skin) {
                 Skin.Hyper,
-                Skin.ColorOS,
-                Skin.Mochi -> colors.surfaceContainerLow
-                Skin.Record -> colors.surfaceContainerLowest
+                Skin.ColorOS -> colors.surfaceContainerLow
                 else -> colors.surface
             }
         val brush =
@@ -101,8 +98,6 @@ internal fun MarmotShell(p: Panel, send: Send) {
                 when {
                     glass ->
                         listOf(colors.primaryContainer, colors.surface, colors.tertiaryContainer)
-                    skin == Skin.Record ->
-                        listOf(colors.secondaryContainer, pageBackground, pageBackground)
                     else -> listOf(pageBackground, pageBackground)
                 }
             )
@@ -120,8 +115,15 @@ internal fun MarmotShell(p: Panel, send: Send) {
                         Modifier.fillMaxWidth().padding(vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        if (route.isNotEmpty())
+                            IconButton(
+                                onClick = { send("back", null) },
+                                modifier = Modifier.mochiPressDeform(),
+                            ) {
+                                Icon(Icons.Default.KeyboardArrowLeft, "返回", tint = colors.primary)
+                            }
                         Text(
-                            pages[tab],
+                            detailTitles[route] ?: pages[tab],
                             Modifier.weight(1f),
                             color = colors.onSurface,
                             style =
@@ -130,14 +132,20 @@ internal fun MarmotShell(p: Panel, send: Send) {
                             fontWeight =
                                 if (skin == Skin.ColorOS) FontWeight.Medium else FontWeight.Bold,
                         )
-                        if (tab == 2) {
-                            IconButton(onClick = { send("probe", null) }) {
+                        if (route.isEmpty() && tab == 2) {
+                            IconButton(
+                                modifier = Modifier.mochiPressDeform(),
+                                onClick = { send("probe", null) },
+                            ) {
                                 Icon(Icons.Default.Refresh, "测延迟", tint = colors.primary)
                             }
-                            IconButton(onClick = { send("page", "add") }) {
+                            IconButton(
+                                modifier = Modifier.mochiPressDeform(),
+                                onClick = { send("page", "add") },
+                            ) {
                                 Icon(Icons.Default.Add, "新建节点", tint = colors.primary)
                             }
-                        } else {
+                        } else if (route.isEmpty()) {
                             TextButton(
                                 onClick = {
                                     send(
@@ -160,75 +168,101 @@ internal fun MarmotShell(p: Panel, send: Send) {
                             }
                         }
                     }
-                    AnimatedContent(tab, label = "page", modifier = Modifier.weight(1f)) { page ->
-                        holder.SaveableStateProvider(page) {
-                            when (page) {
-                                0 -> Dashboard(p, send) { tab = 2 }
-                                1 -> Traffic(p, send)
-                                2 -> Nodes(p, send)
-                                else -> Settings(p, send)
+                    if (route.isNotEmpty())
+                        key(route) {
+                            Box(
+                                Modifier.weight(1f)
+                                    .fillMaxWidth()
+                                    .navigationBarsPadding()
+                                    .imePadding()
+                            ) {
+                                when (route) {
+                                    "import",
+                                    "add",
+                                    "edit",
+                                    "sub" -> NodeDetails(route, p, send)
+                                    "hosts",
+                                    "trafficApps",
+                                    "hours",
+                                    "savings",
+                                    "candidates" -> TrafficDetails(route, p, send)
+                                    "logs",
+                                    "apps" -> SettingsDetails(route, p, send)
+                                    "update" -> UpdateDetails(p, send)
+                                    else -> RuleDetails(route, p, send)
+                                }
                             }
                         }
-                    }
+                    else
+                        AnimatedContent(tab, label = "page", modifier = Modifier.weight(1f)) { page
+                            ->
+                            holder.SaveableStateProvider(page) {
+                                when (page) {
+                                    0 -> Dashboard(p, send) { tab = 2 }
+                                    1 -> Traffic(p, send)
+                                    2 -> Nodes(p, send)
+                                    else -> Settings(p, send)
+                                }
+                            }
+                        }
                 }
             }
-            val shape = RoundedCornerShape(if (skin == Skin.Hyper) 20.dp else 36.dp)
-            val tint = colors.surfaceContainerHigh.copy(alpha = .64f)
-            val nav =
-                Modifier.align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
-                    .widthIn(max = 520.dp)
-                    .fillMaxWidth()
-            val blurSize = p.factor("blur")
-            val bar =
-                if (glass)
-                    nav.drawBackdrop(
-                        backdrop = backdrop,
-                        shape = { shape },
-                        effects = {
-                            blur(blurSize.dp.toPx())
-                            lens(14.dp.toPx(), 22.dp.toPx())
-                        },
-                        onDrawSurface = { drawRect(tint) },
-                    )
-                else nav.clip(shape).background(colors.surfaceContainerHigh)
-            val focus = LocalFocusManager.current
-            val select: (Int) -> Unit = {
-                focus.clearFocus()
-                tab = it
-            }
-            when (skin) {
-                Skin.Mochi ->
-                    MochiTabBar(
-                        tab,
-                        select,
-                        remember {
-                            pages
-                                .mapIndexed { i, label -> MochiTabItem(label, tabIcons[i]) }
-                                .toImmutableList()
-                        },
-                        modifier = Modifier.align(Alignment.BottomCenter),
-                        material = null,
-                    )
-                Skin.Hyper ->
-                    HyperBar(modifier = Modifier.align(Alignment.BottomCenter)) {
-                        pages.forEachIndexed { i, label ->
-                            HyperItem(tab == i, { select(i) }, tabIcons[i], label)
-                        }
+            if (route.isEmpty()) {
+                val shape = RoundedCornerShape(if (skin == Skin.Hyper) 20.dp else 36.dp)
+                val tint = colors.surfaceContainerHigh.copy(alpha = .64f)
+                val nav =
+                    Modifier.align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .widthIn(max = 520.dp)
+                        .fillMaxWidth()
+                val blurSize = p.factor("blur")
+                val bar =
+                    if (glass)
+                        nav.drawBackdrop(
+                            backdrop = backdrop,
+                            shape = { shape },
+                            effects = {
+                                blur(blurSize.dp.toPx())
+                                lens(14.dp.toPx(), 22.dp.toPx())
+                            },
+                            onDrawSurface = { drawRect(tint) },
+                        )
+                    else nav.clip(shape).background(colors.surfaceContainerHigh)
+                val focus = LocalFocusManager.current
+                val select: (Int) -> Unit = {
+                    focus.clearFocus()
+                    tab = it
+                }
+                if (glass) BottomTabs(tab, bar, select)
+                else
+                    when (skin) {
+                        Skin.Hyper ->
+                            HyperBar(modifier = Modifier.align(Alignment.BottomCenter)) {
+                                pages.forEachIndexed { i, label ->
+                                    HyperItem(
+                                        tab == i,
+                                        { select(i) },
+                                        tabIcons[i],
+                                        label,
+                                        modifier = Modifier.mochiPressDeform(),
+                                    )
+                                }
+                            }
+                        Skin.Material ->
+                            NavigationBar(modifier = Modifier.align(Alignment.BottomCenter)) {
+                                pages.forEachIndexed { i, label ->
+                                    NavigationBarItem(
+                                        modifier = Modifier.mochiPressDeform(),
+                                        selected = tab == i,
+                                        onClick = { select(i) },
+                                        icon = { Icon(tabIcons[i], null) },
+                                        label = { Text(label) },
+                                    )
+                                }
+                            }
+                        else -> BottomTabs(tab, bar, select)
                     }
-                Skin.Material ->
-                    NavigationBar(modifier = Modifier.align(Alignment.BottomCenter)) {
-                        pages.forEachIndexed { i, label ->
-                            NavigationBarItem(
-                                selected = tab == i,
-                                onClick = { select(i) },
-                                icon = { Icon(tabIcons[i], null) },
-                                label = { Text(label) },
-                            )
-                        }
-                    }
-                else -> BottomTabs(tab, bar, select)
             }
         }
     }
@@ -243,9 +277,10 @@ private fun BottomTabs(tab: Int, modifier: Modifier, select: (Int) -> Unit) {
         pages.forEachIndexed { i, title ->
             val active = tab == i
             val fg = if (active) colors.onPrimaryContainer else colors.onSurfaceVariant
-            val selection = RoundedCornerShape(if (skin == Skin.Record) 12.dp else 30.dp)
+            val selection = RoundedCornerShape(if (skin == Skin.Hyper) 14.dp else 30.dp)
             Column(
                 Modifier.weight(1f)
+                    .mochiPressDeform()
                     .clip(selection)
                     .then(if (active) Modifier.background(colors.primaryContainer) else Modifier)
                     .selectable(active, role = Role.Tab) {
@@ -261,6 +296,48 @@ private fun BottomTabs(tab: Int, modifier: Modifier, select: (Int) -> Unit) {
             ) {
                 Icon(tabIcons[i], contentDescription = null, tint = fg)
                 Text(title, color = fg, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+            }
+        }
+    }
+}
+
+private val detailTitles =
+    mapOf(
+        "import" to "导入链接",
+        "sub" to "订阅管理",
+        "add" to "新建节点",
+        "edit" to "编辑节点",
+        "hosts" to "目的地",
+        "trafficApps" to "应用排行",
+        "candidates" to "直连候选",
+        "savings" to "直连节省",
+        "hours" to "时段分布",
+        "logs" to "诊断日志",
+        "apps" to "分应用代理",
+        "rules" to "分流规则",
+        "sets" to "自定义规则集",
+        "entries" to "规则条目",
+        "update" to "应用更新",
+    )
+
+@Composable
+private fun UpdateDetails(p: Panel, send: Send) {
+    val busy = p.text("phase") == "downloading"
+    Stack {
+        Sheet {
+            Label(p.text("update"))
+            if (p.text("notes").isNotBlank()) Text(p.text("notes"))
+            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (p.text("updateError").isNotEmpty())
+                Text(p.text("updateError"), color = MaterialTheme.colorScheme.error)
+            Action(
+                when {
+                    busy -> "后台下载"
+                    p.text("phase") == "ready" -> "安装"
+                    else -> "下载更新"
+                }
+            ) {
+                send(if (busy) "back" else "download", null)
             }
         }
     }

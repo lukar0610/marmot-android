@@ -54,9 +54,8 @@ class MainActivity : FlutterFragmentActivity() {
                     shell?.visibility = View.VISIBLE
                     result.success(null)
                 }
-                "hide",
                 "dispose" -> {
-                    hideShell(call.method == "dispose")
+                    disposeShell()
                     result.success(null)
                 }
                 else -> result.notImplemented()
@@ -64,22 +63,20 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
-    private fun hideShell(dispose: Boolean) {
+    private fun disposeShell() {
         val view = shell ?: return
         view.clearFocus()
         view.visibility = View.GONE
         content.getChildAt(0)?.importantForAccessibility = originalAccessibility
-        if (dispose) {
-            content.removeView(view)
-            shell = null
-            model.value = Panel(emptyMap<String, Any>())
-        }
+        content.removeView(view)
+        shell = null
+        model.value = Panel(emptyMap<String, Any>())
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         channel?.setMethodCallHandler(null)
         channel = null
-        hideShell(true)
+        disposeShell()
         super.cleanUpFlutterEngine(flutterEngine)
     }
 }

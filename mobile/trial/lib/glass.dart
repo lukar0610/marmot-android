@@ -128,7 +128,6 @@ class GlassSurface extends StatelessWidget {
         final t = Design.instance.tokens;
         final dark = Theme.of(context).brightness == Brightness.dark;
         // Secondary routes keep the selected shell's shape and material.
-        final style = ShellStyle.current.value;
         final rr = radius * t.radius * ShellStyle.cardRadius / 26;
         final r = BorderRadius.circular(rr);
         // The soft two-layer lift of the reference cards: a tight contact
@@ -167,7 +166,7 @@ class GlassSurface extends StatelessWidget {
                   spreadRadius: -6,
                 ),
               ];
-        if (!t.glass || (style != 'classic' && style != 'glass')) {
+        if (!t.glass) {
           // Flat surface: tone alone separates the card from the page. The
           // body is a Material so ListTiles inside keep their ink on it.
           return Padding(

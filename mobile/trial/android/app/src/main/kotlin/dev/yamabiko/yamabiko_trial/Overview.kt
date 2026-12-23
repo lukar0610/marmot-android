@@ -1,7 +1,6 @@
 package dev.yamabiko.yamabiko_trial
 
 import android.os.Build
-import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -20,12 +19,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -33,7 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.collections.immutable.toImmutableList
+import ui.feice.mochi.effect.elastic.mochiPressDeform
 
 @Composable
 internal fun Stack(content: @Composable ColumnScope.() -> Unit) {
@@ -41,7 +38,7 @@ internal fun Stack(content: @Composable ColumnScope.() -> Unit) {
         Modifier.fillMaxSize()
             .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(bottom = 120.dp),
+            .padding(bottom = if (LocalDetail.current) 24.dp else 120.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
         content = content,
     )
@@ -57,6 +54,7 @@ internal fun Entry(title: String, subtitle: String = "", onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
+            .mochiPressDeform(scale = .98f)
             .clickable(role = Role.Button, onClick = onClick)
             .heightIn(min = 52.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -93,13 +91,6 @@ internal fun Choices(options: Map<String, String>, selected: String, choose: (St
                 minWidth = 68.dp,
                 height = 44.dp,
             )
-        Skin.Mochi ->
-            ui.feice.mochi.basic.MochiSegmentedControl(
-                index,
-                pick,
-                labels.toImmutableList(),
-                Modifier.fillMaxWidth(),
-            )
         else ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 labels.forEachIndexed { i, label ->
@@ -111,7 +102,7 @@ internal fun Choices(options: Map<String, String>, selected: String, choose: (St
                         selected = i == index,
                         onClick = { pick(i) },
                         shape = RoundedCornerShape(start, end, end, start),
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        modifier = Modifier.weight(1f).mochiPressDeform().heightIn(min = 48.dp),
                         color =
                             if (i == index) MaterialTheme.colorScheme.primary
                             else MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -168,7 +159,6 @@ internal fun Dashboard(p: Panel, send: Send, nodes: () -> Unit) {
                 )
                 Label(state)
             }
-            if (LocalSkin.current == Skin.Record) Record(p.connected)
             if (p.int("active") == -1) {
                 Text("添加第一个节点", style = MaterialTheme.typography.headlineSmall)
                 Text("导入 tsubasa:// 链接，或在节点页手动填写服务器信息。")
@@ -252,49 +242,6 @@ internal fun Dashboard(p: Panel, send: Send, nodes: () -> Unit) {
                     }
                 }
             }
-    }
-}
-
-// A record sleeve inspired by music players; no copied artwork or assets.
-@Composable
-private fun Record(playing: Boolean) {
-    val colors = MaterialTheme.colorScheme
-    // InfiniteTransition respects disabled system animations; avoid a busy
-    // animateTo loop on devices with animator_duration_scale set to zero.
-    val rotation =
-        if (playing) {
-            rememberInfiniteTransition(label = "disc")
-                .animateFloat(
-                    0f,
-                    360f,
-                    infiniteRepeatable(tween(16000, easing = LinearEasing)),
-                    label = "angle",
-                )
-        } else null
-    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        Canvas(Modifier.size(148.dp).graphicsLayer { rotationZ = rotation?.value ?: 0f }) {
-            drawCircle(
-                Brush.sweepGradient(
-                    listOf(
-                        colors.onPrimaryContainer,
-                        colors.primary,
-                        colors.onPrimaryContainer,
-                        colors.onPrimaryContainer,
-                        colors.tertiary,
-                        colors.onPrimaryContainer,
-                    )
-                )
-            )
-            repeat(12) {
-                drawCircle(
-                    colors.primaryContainer.copy(alpha = .22f),
-                    size.minDimension * (.22f + it * .022f),
-                    style = Stroke(1.dp.toPx()),
-                )
-            }
-            drawCircle(colors.tertiaryContainer, size.minDimension * .2f)
-            drawCircle(colors.onTertiaryContainer, 4.dp.toPx())
-        }
     }
 }
 

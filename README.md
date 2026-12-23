@@ -4,23 +4,22 @@
   <img src="docs/icon.png" width="128" alt="Marmot icon">
 </p>
 
-基于 [yamabiko](https://github.com/AFK-in-RL/yamabiko) 的安卓客户端。核心的完整文档：[简体中文](README.zh.md) · [English](README.upstream.md) · [日本語](README.ja.md)。Jetpack Compose 主界面 + Flutter 业务层与详情页 + Kotlin `VpnService`：TUN 的每个包直接送进 gomobile 绑定的 Go 核心（`mobile.StartTunnel` / `PacketFlow`），不经过 tun2socks，也没有本地 SOCKS 中转。
+基于 [yamabiko](https://github.com/AFK-in-RL/yamabiko) 的安卓客户端。核心的完整文档：[简体中文](README.zh.md) · [English](README.upstream.md) · [日本語](README.ja.md)。Jetpack Compose 界面 + Flutter 业务层 + Kotlin `VpnService`：TUN 的每个包直接送进 gomobile 绑定的 Go 核心（`mobile.StartTunnel` / `PacketFlow`），不经过 tun2socks，也没有本地 SOCKS 中转。
 
 ## 切换界面风格
 
-进入 **设置 → 界面风格**，点选后立即生效，下次启动沿用。切换外观不会切换节点或重启 VPN。原生界面覆盖仪表盘、流量、节点、设置四个标签页。节点编辑、导入、订阅、分流、流量明细和日志等详情页继续使用 Flutter，共享主题、配色与设计参数。
+进入 **设置 → 界面风格**，点选后立即生效，下次启动沿用。切换外观不会切换节点或重启 VPN。原生界面覆盖仪表盘、流量、节点、设置四个标签页。导入链接、订阅管理、节点编辑、分流、分应用代理、目的地、直连候选、流量明细、日志和更新等详情页使用同一套 Compose 主题，返回时保留原标签页。
 
 | 风格 | 主要区别 |
 | --- | --- |
 | [Material 3 Expressive](https://m3.material.io/)（默认） | 动态配色、分段按钮、Material 导航栏 |
 | [ColorOS 17 · COUI](https://github.com/ItosEO/COUI-Kit) | 胶囊按钮、分段控件、开关和滑杆；Android 12 起可选 |
 | [HyperOS 4 · Miuix](https://github.com/compose-miuix-ui/miuix) | 大标题、紧凑卡片与 Miuix 底栏、开关和按钮 |
-| [Mochi](https://github.com/feice11/mochi-compose) | 弹性控件、大圆角和可滑动的标签栏 |
-| [Liquid Glass](https://github.com/Kyant0/AndroidLiquidGlass) | 半透明卡片、渐变背景和悬浮底栏；Android 12 起支持底栏模糊，13 起支持折射 |
-| 唱片 | 受 [Gramophone](https://github.com/FoedusProgramme/Gramophone) 启发，连接时仪表盘上的唱片旋转 |
 | 经典 Flutter | 恢复原有界面；也可从这里的设置切回 Compose |
 
-**设置 → 外观与主题** 可切换明暗模式、选择主题色。Compose 通过 [MaterialKolor](https://github.com/jordond/MaterialKolor) 生成配色；在「设计参数」中可调圆角、间距、字号和阴影。Liquid Glass 下还可调整底栏模糊强度或关闭玻璃效果。
+三种 Compose 布局都集成了 [Mochi](https://github.com/feice11/mochi-compose) 按压形变、跟手和回弹反馈。**设置 → [Liquid Glass](https://github.com/Kyant0/AndroidLiquidGlass)** 是独立开关，切换布局时保留。开启后使用半透明卡片、渐变背景和悬浮底栏，Android 12 起可调整底栏模糊，Android 13 起支持折射。
+
+**设置 → 外观与主题** 可切换明暗模式、选择主题色。Compose 通过 [MaterialKolor](https://github.com/jordond/MaterialKolor) 生成配色；在「设计参数」中可调圆角、间距、字号和阴影。
 
 在 **节点** 页拖动左侧手柄即可排序，松手后保存。不改变当前连接的节点。排序基于 [Reorderable](https://github.com/Calvin-LL/Reorderable)，搜索时需先清空筛选；使用读屏时可在手柄上选择「上移」或「下移」。
 
@@ -32,7 +31,7 @@
 - **分应用代理**：不启用 / 仅选中 / 排除选中，从系统应用列表里勾；下次连接生效。
 - **流量账本**：流量页可切 日 / 周 / 月（账本保留 30 天明细）；今日流量、流量分布、域名排行（最多 200 条，带搜索）、应用排行、直连候选（一键「设为直连」）、直连节省、时段分布。
 - **多节点 / 订阅**：节点列表（选点、复制分享链接、编辑参数、拖动排序、菜单删除）、`tsubasa://` 链接导入、订阅 URL 拉取、节点测速（经隧道下载 10 MB）。
-- **外观**：浅色 / 深色 / 跟随系统；7 套配色；六种 Compose 风格和经典 Flutter 界面，「设计参数」可以现场调圆角、间距、字号、模糊、阴影、开关玻璃。
+- **外观**：浅色 / 深色 / 跟随系统；7 套配色；三种 Compose 布局、独立玻璃开关和经典 Flutter 界面。
 - **省电**：连接空闲时 TUN 读循环用 poll() 睡眠（之前空转吃满一个核）；呼吸光斑只在屏幕上时跑（8 fps），退后台停表；退到后台停止轮询，熄屏时 VPN 服务里的循环放慢；安卓上每条上传流的发送缓冲封顶 1 MiB。
 - **吞吐**：TUN 读循环按批最多 128 包，一次 JNI 交给 Go 核心；前台 1 s 刷新，后台 15 s，仅降辅助心跳，数据面不降速。
 - **快捷设置**：Android 控制中心磁贴可直接开关 VPN；没有配置时自动打开 App。

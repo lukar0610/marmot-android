@@ -16,24 +16,18 @@ import com.materialkolor.rememberDynamicColorScheme
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.darkColorScheme as hyperDark
 import top.yukonga.miuix.kmp.theme.lightColorScheme as hyperLight
-import ui.feice.mochi.basic.MochiButton
-import ui.feice.mochi.basic.MochiSwitch
-import ui.feice.mochi.theme.MochiTheme
-import ui.feice.mochi.theme.darkColorScheme as mochiDark
-import ui.feice.mochi.theme.lightColorScheme as mochiLight
+import ui.feice.mochi.effect.elastic.mochiPressDeform
 
 internal enum class Skin(val id: String, val radius: Int, val inset: Int) {
     Material("material", 26, 20),
     ColorOS("color", 24, 18),
     Hyper("hyper", 18, 16),
-    Mochi("mochi", 32, 22),
-    Glass("glass", 30, 18),
-    Record("gramophone", 14, 18),
 }
 
 internal val LocalSkin = staticCompositionLocalOf { Skin.Material }
 internal val LocalRadius = staticCompositionLocalOf { 1f }
 internal val LocalSpacing = staticCompositionLocalOf { 1f }
+internal val LocalDetail = staticCompositionLocalOf { false }
 internal val LocalGlass = staticCompositionLocalOf { false }
 internal val LocalShadow = staticCompositionLocalOf { 1f }
 
@@ -58,7 +52,6 @@ internal fun ShellTheme(p: Panel, content: @Composable () -> Unit) {
             style =
                 when (skin) {
                     Skin.Material -> PaletteStyle.Expressive
-                    Skin.Record -> PaletteStyle.Vibrant
                     else -> PaletteStyle.TonalSpot
                 },
         )
@@ -69,7 +62,8 @@ internal fun ShellTheme(p: Panel, content: @Composable () -> Unit) {
         LocalDensity provides Density(density.density, density.fontScale * p.factor("typeSize")),
         LocalRadius provides p.factor("radius"),
         LocalSpacing provides p.factor("density"),
-        LocalGlass provides (skin == Skin.Glass && p.yes("glass")),
+        LocalDetail provides p.text("route").isNotEmpty(),
+        LocalGlass provides p.yes("glass"),
         LocalShadow provides p.factor("shadow"),
     ) {
         MaterialExpressiveTheme(colorScheme = colors) {
@@ -92,15 +86,6 @@ internal fun ShellTheme(p: Panel, content: @Composable () -> Unit) {
                             },
                         content = content,
                     )
-                skin == Skin.Mochi ->
-                    MochiTheme(
-                        colors =
-                            remember(dark, seed) {
-                                if (dark) mochiDark(seed) else mochiLight(seed)
-                            },
-                        systemBarAppearance = false,
-                        content = content,
-                    )
                 else -> content()
             }
         }
@@ -109,7 +94,10 @@ internal fun ShellTheme(p: Panel, content: @Composable () -> Unit) {
 
 @Composable
 internal fun Action(label: String, enabled: Boolean = true, click: () -> Unit) {
-    val mod = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+    val mod =
+        Modifier.fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .then(if (enabled) Modifier.mochiPressDeform() else Modifier)
     when (LocalSkin.current) {
         Skin.ColorOS -> if (Build.VERSION.SDK_INT >= 31) ColorAction(label, mod, enabled, click)
         Skin.Hyper ->
@@ -120,16 +108,12 @@ internal fun Action(label: String, enabled: Boolean = true, click: () -> Unit) {
                 onClick = click,
                 colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColorsPrimary(),
             )
-        Skin.Mochi ->
-            MochiButton(onClick = click, modifier = mod, enabled = enabled) {
-                Text(label, color = MochiTheme.colorScheme.onPrimary)
-            }
         else ->
             Button(
                 onClick = click,
                 enabled = enabled,
                 modifier = mod,
-                shape = RoundedCornerShape(if (LocalSkin.current == Skin.Record) 12.dp else 28.dp),
+                shape = RoundedCornerShape(28.dp),
             ) {
                 Text(label, style = MaterialTheme.typography.titleMedium)
             }
@@ -138,11 +122,12 @@ internal fun Action(label: String, enabled: Boolean = true, click: () -> Unit) {
 
 @Composable
 internal fun Toggle(checked: Boolean, change: (Boolean) -> Unit) {
-    when (LocalSkin.current) {
-        Skin.ColorOS -> if (Build.VERSION.SDK_INT >= 31) ColorToggle(checked, change)
-        Skin.Hyper -> top.yukonga.miuix.kmp.basic.Switch(checked, change)
-        Skin.Mochi -> MochiSwitch(checked, change)
-        else -> Switch(checked, change)
+    Box(Modifier.mochiPressDeform()) {
+        when (LocalSkin.current) {
+            Skin.ColorOS -> if (Build.VERSION.SDK_INT >= 31) ColorToggle(checked, change)
+            Skin.Hyper -> top.yukonga.miuix.kmp.basic.Switch(checked, change)
+            else -> Switch(checked, change)
+        }
     }
 }
 
@@ -159,7 +144,6 @@ internal fun Sheet(
         when {
             highlight -> scheme.primaryContainer
             LocalGlass.current -> scheme.surface.copy(alpha = 0.75f)
-            skin == Skin.Mochi -> scheme.surfaceContainerLowest
             skin == Skin.Hyper || skin == Skin.ColorOS -> scheme.surface
             else -> scheme.surfaceContainer
         }
@@ -168,7 +152,7 @@ internal fun Sheet(
         shape = shape,
         color = bg,
         contentColor = if (highlight) scheme.onPrimaryContainer else scheme.onSurface,
-        shadowElevation = ((if (skin == Skin.Mochi) 3f else 1f) * LocalShadow.current).dp,
+        shadowElevation = LocalShadow.current.dp,
         border =
             if (LocalGlass.current)
                 androidx.compose.foundation.BorderStroke(
@@ -184,3 +168,14 @@ internal fun Sheet(
         )
     }
 }
+
+@Composable
+internal fun fieldShape() =
+    RoundedCornerShape(
+        (when (LocalSkin.current) {
+                Skin.Hyper -> 10
+                Skin.ColorOS -> 22
+                Skin.Material -> 16
+            } * LocalRadius.current)
+            .dp
+    )

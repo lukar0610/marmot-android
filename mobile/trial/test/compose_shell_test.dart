@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:yamabiko_trial/app_state.dart';
 import 'package:yamabiko_trial/compose_shell.dart';
+import 'package:yamabiko_trial/custom_rule_sets.dart';
 import 'package:yamabiko_trial/models.dart';
 
 void main() {
@@ -26,11 +27,16 @@ void main() {
     messenger.setMockMethodCallHandler(ShellStyle.channel, null);
     debugDefaultTargetPlatformOverride = null;
     ShellStyle.sdk = 0;
+    ShellStyle.liquidGlass = false;
     ShellStyle.current.value = 'classic';
     state.nodes = [];
     state.activeIndex = 0;
     state.conn = ConnState.stopped;
     state.subUrl = '';
+    state.watchFlows = false;
+    state.nameRules = [];
+    state.traffic = null;
+    state.customSets.sets = [];
   });
 
   test(
@@ -48,9 +54,6 @@ void main() {
         'material',
         'color',
         'hyper',
-        'mochi',
-        'glass',
-        'gramophone',
         'classic',
       ]);
       for (final id in ShellStyle.choices.keys) {
@@ -71,43 +74,150 @@ void main() {
     },
   );
 
-  testWidgets('detail routes hide the shell and restore it after pop', (
+  test('retired styles migrate and glass persists independently', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    messenger.setMockMethodCallHandler(ShellStyle.channel, (_) async => 33);
+    for (final previous in ['mochi', 'gramophone', 'glass']) {
+      await prefs.remove('composeLiquidGlass');
+      await prefs.setString('shellStyle', previous);
+      await ShellStyle.initialize(prefs);
+      expect(ShellStyle.current.value, 'material');
+      expect(prefs.getString('shellStyle'), 'material');
+      expect(ShellStyle.liquidGlass, previous == 'glass');
+    }
+    await ShellStyle.select('hyper');
+    await ShellStyle.initialize(prefs);
+    expect(ShellStyle.liquidGlass, isTrue);
+    await ShellStyle.setLiquidGlass(false);
+    await ShellStyle.initialize(prefs);
+    expect(ShellStyle.current.value, 'hyper');
+    expect(ShellStyle.liquidGlass, isFalse);
+  });
+
+  testWidgets('native detail pages stay mounted and back restores the shell', (
     tester,
   ) async {
     final calls = <String>[];
+    Map panel = {};
     messenger.setMockMethodCallHandler(ShellStyle.channel, (call) async {
       calls.add(call.method);
+      if (call.method == 'render') panel = call.arguments as Map;
       return null;
     });
+    Future<void> send(String method, [Object? arg]) async {
+      final reply = Completer<void>();
+      unawaited(
+        messenger.handlePlatformMessage(
+          ShellStyle.channel.name,
+          const StandardMethodCodec().encodeMethodCall(MethodCall(method, arg)),
+          (_) => reply.complete(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(reply.isCompleted, isTrue);
+    }
+
     ShellStyle.sdk = 33;
-    ShellStyle.current.value = 'mochi';
+    ShellStyle.current.value = 'hyper';
+    state.subUrl = 'https://example.org/private-token';
+    state.nodes = [
+      const NodeConfig(
+        name: 'Test',
+        server: 'host.test:443',
+        password: 'hidden-key',
+      ),
+    ];
     await tester.pumpWidget(
       const MaterialApp(home: ComposeShell(classic: Text('classic home'))),
     );
     await tester.pump();
-    expect(calls, ['render']);
-    final reply = Completer<void>();
-    unawaited(
-      messenger.handlePlatformMessage(
-        ShellStyle.channel.name,
-        const StandardMethodCodec().encodeMethodCall(
-          const MethodCall('page', 'import'),
-        ),
-        (_) => reply.complete(),
+    await send('liquidGlass', true);
+    expect(panel['glass'], isTrue);
+    await send('edit', (panel['nodes'] as List).first['id']);
+    expect(panel['route'], 'edit');
+    expect(panel['nodeDetails']['name'], 'Test');
+    expect(panel.toString(), isNot(contains('hidden-key')));
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(panel['route'], '');
+    for (final page in [
+      'import',
+      'sub',
+      'add',
+      'logs',
+      'apps',
+      'hosts',
+      'trafficApps',
+      'hours',
+      'savings',
+      'candidates',
+      'rules',
+    ]) {
+      await send('page', page);
+      expect(panel['route'], page);
+      expect(panel['style'], 'hyper');
+      expect(panel['glass'], isTrue);
+      expect(panel.toString(), isNot(contains('private-token')));
+      await send('back');
+      expect(panel['route'], '');
+    }
+    await send('page', 'import');
+    await send('node.import', {'link': 'bad link', 'name': ''});
+    expect(panel['route'], 'import');
+    expect(state.nodes, hasLength(1));
+    await send('node.import', {
+      'link': 'tsubasa://sample-key@node.example:15300',
+      'name': 'Imported',
+    });
+    expect(panel['route'], '');
+    expect(state.nodes.last.name, 'Imported');
+    expect(panel.toString(), isNot(contains('sample-key')));
+    state.traffic = TrafficSnapshot.fromJson({
+      'down': 1024,
+      'hosts': [
+        {'host': 'test.example', 'cn': true, 'down': 1024},
+      ],
+    });
+    await send('page', 'candidates');
+    expect((panel['trafficRanks'] as List).single.last, isFalse);
+    await send('traffic.direct', 'stale.example');
+    expect(state.nameRules, isEmpty);
+    await send('traffic.direct', 'test.example');
+    expect((panel['trafficRanks'] as List).single.last, isTrue);
+    await send('traffic.direct', 'test.example');
+    expect(state.nameRules.single.line, 'domain,test.example,direct');
+    await send('back');
+    state.customSets.sets = [
+      CustomRuleSet(
+        url: 'https://example.org/rules?token=private-token',
+        name: 'Example',
+        behavior: 'domain',
+        verdict: 'direct',
+        disabled: {for (var i = 0; i < 101; i++) 'suffix|host$i.example'},
       ),
-    );
-    await tester.pumpAndSettle();
-    expect(calls.last, 'hide');
-    expect(find.text('导入节点'), findsOneWidget);
-    state.setTrafficRangeDays(7);
-    await tester.pump();
-    expect(calls.last, 'hide');
-    await tester.tap(find.text('取消'));
-    await tester.pumpAndSettle();
-    expect(reply.isCompleted, isTrue);
-    expect(calls.last, 'render');
-    expect(ShellStyle.current.value, 'mochi');
-    state.setTrafficRangeDays(1);
+    ];
+    await send('page', 'rules');
+    await send('rule.watch', true);
+    expect(state.watchFlows, isTrue);
+    await send('page', 'sets');
+    await send('rule.watch', true);
+    expect(state.watchFlows, isFalse);
+    expect(panel.toString(), isNot(contains('private-token')));
+    await send('rule.open', [(panel['ruleSets'] as List).single['id']]);
+    expect(panel['route'], 'entries');
+    expect(panel['entryPages'], 2);
+    await send('rule.page', 1);
+    expect(panel['entryKeys'], ['suffix|host100.example']);
+    await send('rule.filter', 'HOST42.');
+    expect(panel['entryPage'], 0);
+    expect(panel['disabledKeys'], ['suffix|host42.example']);
+    for (final expected in ['sets', 'rules', '']) {
+      await send('back');
+      expect(panel['route'], expected);
+    }
+    await send('rule.watch', true);
+    expect(state.watchFlows, isFalse);
+    expect(calls, isNot(contains('hide')));
     await ShellStyle.select('classic');
     await tester.pump();
     expect(calls.last, 'dispose');

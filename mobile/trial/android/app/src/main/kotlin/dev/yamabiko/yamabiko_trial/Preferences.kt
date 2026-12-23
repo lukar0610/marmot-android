@@ -27,6 +27,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
+import ui.feice.mochi.effect.elastic.mochiPressDeform
 
 @Composable
 internal fun Settings(p: Panel, send: Send) {
@@ -39,6 +40,7 @@ internal fun Settings(p: Panel, send: Send) {
                     val active = p.text("style") == id
                     Row(
                         Modifier.fillMaxWidth()
+                            .mochiPressDeform()
                             .selectable(active, role = Role.RadioButton) {
                                 send("style", id)
                             }
@@ -51,7 +53,6 @@ internal fun Settings(p: Panel, send: Send) {
                         when (LocalSkin.current) {
                             Skin.ColorOS -> if (Build.VERSION.SDK_INT >= 31) ColorRadio(active)
                             Skin.Hyper -> top.yukonga.miuix.kmp.basic.RadioButton(active, null)
-                            Skin.Mochi -> ui.feice.mochi.basic.MochiRadioButton(active, null)
                             else -> RadioButton(selected = active, onClick = null)
                         }
                     }
@@ -62,9 +63,21 @@ internal fun Settings(p: Panel, send: Send) {
                     "ColorOS 17 需要 Android 12 或以上版本。",
                     style = MaterialTheme.typography.bodySmall,
                 )
-            if (LocalSkin.current == Skin.Glass && !p.yes("glass")) {
-                Text("设计参数中已关闭玻璃效果。", style = MaterialTheme.typography.bodySmall)
+        }
+        Sheet {
+            Preference(
+                "Liquid Glass",
+                when {
+                    Build.VERSION.SDK_INT >= 33 -> "半透明卡片与带折射的悬浮底栏"
+                    Build.VERSION.SDK_INT >= 31 -> "半透明卡片与模糊悬浮底栏"
+                    else -> "半透明卡片与悬浮底栏"
+                },
+                p.yes("glass"),
+            ) {
+                send("liquidGlass", it)
             }
+            if (p.yes("glass") && Build.VERSION.SDK_INT >= 31)
+                Knob(p, send, "blur", "底栏模糊", 0f..30f)
         }
         Sheet {
             Label("外观与主题")
@@ -80,6 +93,7 @@ internal fun Settings(p: Panel, send: Send) {
                         Modifier.size(48.dp)
                             .clip(CircleShape)
                             .semantics { contentDescription = p.map("paletteNames")[id].toString() }
+                            .mochiPressDeform()
                             .selectable(active, role = Role.RadioButton) { send("palette", id) }
                             .padding(3.dp)
                             .then(
@@ -100,12 +114,6 @@ internal fun Settings(p: Panel, send: Send) {
                 Knob(p, send, "density", "卡片间距", .8f..1.2f)
                 Knob(p, send, "typeSize", "字号", .9f..1.15f)
                 Knob(p, send, "shadow", "阴影", 0f..1.5f)
-                if (LocalSkin.current == Skin.Glass) {
-                    Preference("玻璃效果", "Android 12 起支持模糊，13 起支持折射。", p.yes("glass")) {
-                        send("design", mapOf("glass" to it))
-                    }
-                    if (p.yes("glass")) Knob(p, send, "blur", "底栏模糊", 0f..30f)
-                }
                 TextButton(onClick = { send("design", emptyMap<String, Any>()) }) {
                     Text("恢复默认设计参数")
                 }
@@ -180,13 +188,6 @@ private fun Knob(
                 valueRange = range,
                 onValueChangeFinished = finish,
             )
-        Skin.Mochi ->
-            ui.feice.mochi.basic.MochiSlider(
-                value,
-                update,
-                valueRange = range,
-                onValueChangeFinished = finish,
-            )
         else -> Slider(value, update, valueRange = range, onValueChangeFinished = finish)
     }
 }
@@ -230,21 +231,6 @@ private fun StyleSample(id: String) {
                         CornerRadius(.12f * d),
                     )
                 }
-            }
-            "mochi" -> {
-                dot(.34f, .36f, .3f, c.tertiaryContainer)
-                dot(.65f, .58f, .32f, c.tertiary)
-                dot(.44f, .8f, .12f, c.primary)
-            }
-            "glass" -> {
-                dot(.36f, .36f, .34f, c.primary)
-                dot(.63f, .63f, .34f, c.tertiary.copy(alpha = .6f))
-                pill(.1f, .36f, .8f, .28f, Color.White.copy(alpha = .6f))
-            }
-            "gramophone" -> {
-                dot(.5f, .5f, .46f, c.onSurface)
-                dot(.5f, .5f, .21f, c.tertiaryContainer)
-                dot(.5f, .5f, .06f, c.onSurface)
             }
             else -> {
                 pill(.04f, .18f, .92f, .26f, c.primary)

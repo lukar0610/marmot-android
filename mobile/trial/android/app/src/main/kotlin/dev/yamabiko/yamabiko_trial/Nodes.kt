@@ -20,6 +20,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
+import ui.feice.mochi.effect.elastic.mochiPressDeform
 
 @Composable
 internal fun Nodes(p: Panel, send: Send) {
@@ -67,6 +68,7 @@ internal fun Nodes(p: Panel, send: Send) {
         }
     Column(Modifier.fillMaxSize().navigationBarsPadding().imePadding()) {
         OutlinedTextField(
+            shape = fieldShape(),
             value = query,
             onValueChange = { query = it },
             singleLine = true,
@@ -79,9 +81,18 @@ internal fun Nodes(p: Panel, send: Send) {
             },
         )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            TextButton(onClick = { send("page", "import") }) { Text("导入链接") }
-            TextButton(onClick = { send("page", "sub") }) { Text("订阅管理") }
-            TextButton(onClick = { send("page", "add") }) { Text("手动添加") }
+            TextButton(
+                modifier = Modifier.mochiPressDeform(),
+                onClick = { send("page", "import") },
+            ) {
+                Text("导入链接")
+            }
+            TextButton(modifier = Modifier.mochiPressDeform(), onClick = { send("page", "sub") }) {
+                Text("订阅管理")
+            }
+            TextButton(modifier = Modifier.mochiPressDeform(), onClick = { send("page", "add") }) {
+                Text("手动添加")
+            }
         }
         if (visible.isEmpty()) {
             Sheet { Label(if (rows.isEmpty()) "还没有节点" else "没有匹配的节点") }
@@ -126,7 +137,9 @@ internal fun Nodes(p: Panel, send: Send) {
                                 }
                             }
                             Column(
-                                Modifier.weight(1f).clickable(enabled = !p.busy) {
+                                Modifier.weight(1f).mochiPressDeform(scale = .98f).clickable(
+                                    enabled = !p.busy
+                                ) {
                                     send("select", id)
                                 }
                             ) {

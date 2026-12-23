@@ -6,23 +6,20 @@ import 'package:flutter/services.dart';
 import 'app_state.dart';
 import 'design.dart';
 import 'models.dart';
-import 'pages/import_page.dart';
-import 'pages/logs_page.dart';
-import 'pages/node_edit_page.dart';
-import 'pages/per_app_page.dart';
+import 'node_details.dart';
 import 'pages/run_page.dart' show visibleTracks;
-import 'pages/split_page.dart';
-import 'pages/subscription_page.dart';
-import 'pages/traffic_page.dart';
+import 'rule_details.dart';
+import 'settings_details.dart';
 import 'shell_style.dart';
+import 'traffic_details.dart';
 import 'theme.dart';
 import 'update_ui.dart';
 import 'widgets.dart';
 
 export 'shell_style.dart';
 
-// Stable, session-local row keys. Passwords, subscription URLs and full
-// tsubasa links stay in Dart; even copy-to-clipboard is performed here.
+// Stable, session-local row keys. Snapshots never prefill passwords,
+// subscription URLs or full links. Copy-to-clipboard is performed here.
 class ShellSnapshot {
   final _ids = Expando<int>();
   int _serial = 0;
@@ -69,6 +66,7 @@ class ShellSnapshot {
       'paletteOrder': [for (final p in yamabikoPalettes) p.id],
       'palettes': {for (final p in yamabikoPalettes) p.id: p.accent.toARGB32()},
       ...Design.instance.tokens.toJson(),
+      'glass': ShellStyle.liquidGlass,
       'conn': s.conn.name,
       'error': s.lastError,
       'switching': s.switchingTo,
@@ -172,7 +170,48 @@ class _ComposeShellState extends State<ComposeShell> {
   final s = AppState.instance;
   final data = ShellSnapshot();
   static const bridge = ShellStyle.channel;
-  bool detail = false;
+  final nodes = NodeDetailsBridge();
+  final traffic = TrafficDetailsBridge();
+  final settings = SettingsDetailsBridge();
+  final rules = RuleDetailsBridge();
+  final _stack = <String>[];
+  String get route => _stack.isEmpty ? '' : _stack.last;
+  int _navigation = 0;
+  int? _editId;
+  int? get _editIndex => _editId == null ? null : _index(_editId);
+  int _index(Object? key) => s.nodes.indexWhere((n) => data.id(n) == key);
+
+  static const _pages = {
+    'import': 'node',
+    'sub': 'node',
+    'add': 'node',
+    'edit': 'node',
+    'trafficApps': 'traffic',
+    'candidates': 'traffic',
+    'hours': 'traffic',
+    'savings': 'traffic',
+    'hosts': 'traffic',
+    'logs': 'settings',
+    'apps': 'settings',
+    'rules': 'rule',
+    'sets': 'rule',
+    'entries': 'rule',
+    'update': 'update',
+  };
+
+  Map<String, Object?> _detail() => switch (_pages[route]) {
+    'node' => nodes.read(s, route, _editIndex),
+    'traffic' => traffic.read(s, route),
+    'settings' => settings.read(s, route),
+    'rule' => rules.read(s, route),
+    'update' => {
+      'phase': s.updatePhase,
+      'notes': s.updateAvailable?.notes ?? '',
+      'updateError': s.updateError,
+    },
+    _ => const {},
+  };
+
   bool get classic => ShellStyle.current.value == 'classic';
 
   @override
@@ -187,6 +226,7 @@ class _ComposeShellState extends State<ComposeShell> {
 
   @override
   void dispose() {
+    if (route == 'rules') s.watchFlows = false;
     s.removeListener(_render);
     Design.instance.removeListener(_render);
     ShellStyle.current.removeListener(_styleChanged);
@@ -198,6 +238,10 @@ class _ComposeShellState extends State<ComposeShell> {
   void _styleChanged() {
     setState(() {});
     if (classic) {
+      if (route == 'rules') s.watchFlows = false;
+      _stack.clear();
+      _editId = null;
+      _navigation++;
       if (ShellStyle.sdk > 0) unawaited(bridge.invokeMethod<void>('dispose'));
     } else {
       _render();
@@ -205,13 +249,17 @@ class _ComposeShellState extends State<ComposeShell> {
   }
 
   void _render() {
-    if (!mounted || classic || detail) return;
+    if (!mounted || classic) return;
     unawaited(_publish());
   }
 
   Future<void> _publish() async {
     try {
-      await bridge.invokeMethod<void>('render', data.read(s));
+      await bridge.invokeMethod<void>('render', {
+        ...data.read(s),
+        'route': route,
+        ..._detail(),
+      });
     } on MissingPluginException {
       if (mounted) _fallback();
     } on PlatformException {
@@ -226,31 +274,78 @@ class _ComposeShellState extends State<ComposeShell> {
     ShellStyle.current.value = 'classic';
   }
 
-  Future<void> _open(Widget page) async {
-    detail = true;
+  // Flutter owns the system back gesture, but Compose stays mounted while
+  // navigating. No blank Flutter route or second Material theme is needed.
+  void _open(String page, {int? editId}) {
+    if (!_pages.containsKey(page) || _stack.contains(page)) return;
+    if (route == 'rules') s.watchFlows = false;
+    _editId = editId;
+    setState(() {
+      _stack.add(page);
+      _navigation++;
+    });
+    _render();
+  }
+
+  void _back() {
+    if (_stack.isEmpty) return;
+    if (route == 'rules') s.watchFlows = false;
+    _editId = null;
+    setState(() {
+      _stack.removeLast();
+      _navigation++;
+    });
+    _render();
+  }
+
+  Future<void> _notice(String text) =>
+      bridge.invokeMethod<void>('notice', text);
+
+  Future<void> _dispatch(String action, dynamic arg) async {
+    final owner = _pages[route];
+    if (owner == null || !action.startsWith('$owner.')) return;
+    // An effect from a disposed tab can race navigation to another rule page.
+    if (action == 'rule.watch' && route != 'rules') return;
+    final before = _navigation;
+    String? message;
     try {
-      await bridge.invokeMethod<void>('hide');
-      if (!mounted) return;
-      // The native view is hidden while Flutter owns this route. Avoid
-      // animating against a blank Flutter home during either transition.
-      await Navigator.of(context).push(
-        PageRouteBuilder<void>(
-          transitionDuration: Duration.zero,
-          reverseTransitionDuration: Duration.zero,
-          pageBuilder: (_, _, _) => page,
-        ),
-      );
-    } finally {
-      detail = false;
-      _render();
+      message = switch (owner) {
+        'node' => await nodes.handle(s, action, arg, _editIndex),
+        'settings' => await settings.handle(s, action, arg),
+        'traffic' => await traffic.handle(s, action, arg),
+        'rule' => await rules.handle(s, action, arg),
+        _ => null,
+      };
+    } catch (_) {
+      // A pasted link or service error may contain credentials.
+      message = '操作失败，请检查输入或连接后重试';
     }
+    if (!mounted || classic) return;
+    // A delayed completion must never pop a newer page.
+    if (_navigation == before) {
+      if (message == 'back') {
+        _back();
+        return;
+      }
+      if (message == 'entries') {
+        _open('entries');
+        return;
+      }
+      if (message != null) await _notice(message);
+    }
+    _render();
   }
 
   Future<void> _handle(MethodCall call) async {
-    if (!mounted || classic || detail) return;
+    if (!mounted || classic) return;
     final arg = call.arguments;
-    int index(Object? key) => s.nodes.indexWhere((n) => data.id(n) == key);
+    if (call.method.contains('.')) return _dispatch(call.method, arg);
     switch (call.method) {
+      case 'back':
+        _back();
+      case 'liquidGlass':
+        await ShellStyle.setLiquidGlass(arg as bool);
+        _render();
       case 'style':
         await ShellStyle.select(arg as String);
       case 'design':
@@ -287,63 +382,60 @@ class _ComposeShellState extends State<ComposeShell> {
       case 'speed':
         if (s.isConnected) await s.runSpeedTest();
       case 'select':
-        if (!s.isBusy) s.setActive(index(arg));
+        if (!s.isBusy) s.setActive(_index(arg));
       case 'move':
         final pair = arg as List;
-        await s.moveNode(index(pair.first), index(pair.last));
+        await s.moveNode(_index(pair.first), _index(pair.last));
       case 'remove':
-        final i = index(arg);
+        final i = _index(arg);
         if (i >= 0 && !(i == s.activeIndex && (s.isConnected || s.isBusy))) {
           await s.removeNode(i);
         }
       case 'copy':
-        final i = index(arg);
+        final i = _index(arg);
         if (i >= 0)
           await Clipboard.setData(ClipboardData(text: s.nodes[i].toLink()));
       case 'edit':
-        final i = index(arg);
-        if (i >= 0) await _open(NodeEditPage(index: i, existing: s.nodes[i]));
+        if (_index(arg) >= 0) _open('edit', editId: arg as int);
+      case 'page':
+        _open(arg as String);
       case 'update':
         if (s.updateChecking) return;
+        final before = _navigation;
+        if (s.updateAvailable == null) await s.checkUpdate(manual: true);
+        if (!mounted || classic || _navigation != before) return;
         if (s.updateAvailable == null) {
-          await s.checkUpdate(manual: true);
-          if (mounted &&
-              !detail &&
-              !classic &&
-              s.updateAvailable == null &&
-              s.updateError.isEmpty) {
-            await bridge.invokeMethod<void>('notice', '已是最新版本');
+          await _notice(s.updateError.isEmpty ? '已是最新版本' : s.updateError);
+        } else {
+          _open('update');
+        }
+      case 'download':
+        if (route != 'update' || s.updatePhase == 'downloading') return;
+        if (s.updatePhase != 'ready') {
+          try {
+            await s.downloadUpdate();
+          } catch (_) {
+            // AppState publishes the error and resets the button for a retry.
+          }
+        } else {
+          try {
+            if (!await s.installUpdate())
+              await _notice('请在系统设置中允许安装未知应用，再次点击安装');
+          } catch (_) {
+            await _notice('安装失败，请重试');
           }
         }
-        if (!mounted || detail || classic || s.updateAvailable == null) return;
-        detail = true;
-        try {
-          await bridge.invokeMethod<void>('hide');
-          if (mounted) await onUpdateTap(context);
-        } finally {
-          detail = false;
-          _render();
-        }
-      case 'page':
-        final page = switch (arg) {
-          'add' => const NodeEditPage(),
-          'import' => const ImportNodePage(),
-          'sub' => const SubscriptionPage(),
-          'logs' => const LogsPage(),
-          'rules' => const SplitPage(),
-          'apps' => const PerAppPage(),
-          'hosts' => const TrafficHostsPage(),
-          'trafficApps' => const TrafficAppsPage(),
-          'hours' => const TrafficHoursPage(),
-          'candidates' => const TrafficCandidatesPage(),
-          'savings' => const TrafficSavingsPage(),
-          _ => null,
-        };
-        if (page != null) await _open(page);
     }
   }
 
   @override
-  Widget build(BuildContext context) =>
-      classic ? widget.classic : const Scaffold();
+  Widget build(BuildContext context) => classic
+      ? widget.classic
+      : PopScope<Object?>(
+          canPop: _stack.isEmpty,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop) _back();
+          },
+          child: const Scaffold(),
+        );
 }
