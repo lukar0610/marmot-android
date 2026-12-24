@@ -51,14 +51,35 @@
 
 ## 下载安装
 
-- GitHub Releases：<https://github.com/jidori0527/marmot-android/releases>
-- 直链（把 `<版本>` 换成例如 `2.9.0`）：
-  - `https://dl.1122275.xyz/yamabiko-android-arm64-v8a-<版本>.apk` —— 绝大多数手机
-  - `https://dl.1122275.xyz/yamabiko-android-armeabi-v7a-<版本>.apk` —— 老 32 位机
-  - `https://dl.1122275.xyz/yamabiko-android-x86_64-<版本>.apk` —— 模拟器
-- 更新清单：`https://dl.1122275.xyz/yamabiko-android-update.json`
+从 [GitHub Releases](https://github.com/lukar0610/marmot-android/releases/latest) 下载正式签名的 APK。绝大多数手机选 `arm64-v8a`，旧款 32 位设备选 `armeabi-v7a`，x86_64 模拟器选 `x86_64`。每个版本同时提供 `SHA256SUMS.txt` 和[应用内更新清单](https://github.com/lukar0610/marmot-android/releases/latest/download/yamabiko-android-update.json)。
 
-需要 Android 7.0 及以上（minSdk 24，targetSdk 36）。装好后第一次连接会弹系统的 VPN 授权。
+需要 Android 7.0 及以上。装好后第一次连接会弹系统的 VPN 授权。若旧测试包签名不同，Android 会拒绝覆盖安装；请先备份节点和订阅，再卸载旧包。卸载会清除应用数据。
+
+## APK 签名与发布
+
+在仓库的 [Settings → Secrets and variables → Actions](https://github.com/lukar0610/marmot-android/settings/secrets/actions) 添加四个 **Repository secrets**：
+
+| 名称 | 值 |
+| --- | --- |
+| `ANDROID_KEYSTORE_BASE64` | 正式签名密钥库文件的单行 Base64，不是文件路径 |
+| `ANDROID_KEYSTORE_PASSWORD` | 密钥库密码 |
+| `ANDROID_KEY_ALIAS` | 签名密钥别名 |
+| `ANDROID_KEY_PASSWORD` | 私钥密码；若与库密码相同，请再填一次 |
+
+已发布过正式版时请复用原签名密钥。仅首次签名且没有密钥时，在自己的电脑上用 JDK 的 `keytool` 创建一次，并将密钥库和密码离线备份。以下命令在仓库外生成密钥库，使用 PKCS12 时两个密码相同：
+
+```sh
+keytool -genkeypair -keystore "$HOME/marmot-release.p12" -storetype PKCS12 \
+  -alias marmot -keyalg RSA -keysize 3072 -validity 10000
+# 已在本机登录 GitHub CLI 时，直接通过标准输入设置密钥库 Secret：
+base64 < "$HOME/marmot-release.p12" | tr -d '\r\n' | gh secret set ANDROID_KEYSTORE_BASE64 -R lukar0610/marmot-android
+```
+
+1. 每次发版同时递增 `mobile/trial/pubspec.yaml` 的版本和构建号，例如 `2.10.0+72`，同步 `mobile/trial/lib/theme.dart` 中的 `kAppVersion` 为 `2.10.0`。
+2. 新增 `docs/releases/<版本>.md`，包含 `## 简体中文` 和 `## English` 两节，参见 [2.10.0](docs/releases/2.10.0.md)。这份日志同时用于 Release 正文和应用内更新。
+3. 推送到默认分支并命中 `apk` 工作流路径时自动发布，或在 [Actions → apk](https://github.com/lukar0610/marmot-android/actions/workflows/apk.yml) 选择默认分支手动运行。取消勾选 `publish` 只生成构建产物。发布使用工作流自带的 `GITHUB_TOKEN`，无需个人令牌。已有的 `v<版本>` 标签不会被覆盖。
+
+构建和签名在不同的 runner 上执行。`intermediate-apks` 是临时测试包，正式安装请使用 Releases。四项密钥均缺失时，推送仅产生测试包，手动要求发布会报错；配置不全或签名校验失败时停止发布。
 
 ## 从源码构建
 

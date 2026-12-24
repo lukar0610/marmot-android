@@ -4,14 +4,13 @@
 // package it downloads is checked before the system installer is asked to
 // install it.
 //
-// The file host serves a small manifest (what `tool/update_manifest.py`
+// Each signed release includes a small manifest (what `tool/update_manifest.py`
 // writes at release time):
 //
 //   {"version": "2.0.17", "notes": "...",
 //    "apks": {"arm64-v8a": {"url": "...", "size": 30586247, "sha256": "..."}, ...}}
 //
-// GitHub's newest release is asked first; the host's manifest is the
-// fallback for when GitHub cannot be reached.
+// Fall back to the manifest if GitHub's API is rate limited.
 
 import 'dart:convert';
 import 'dart:io';
@@ -21,13 +20,15 @@ import 'package:yamabiko_core/yamabiko_core.dart';
 
 import 'theme.dart';
 
-/// The manifest the project's own file host serves (the fallback).
-const kUpdateManifestUrl =
-    'https://dl.1122275.xyz/yamabiko-android-update.json';
+const _repository = 'lukar0610/marmot-android';
 
-/// The project's newest GitHub release, same packages, asked first.
+/// The same release's manifest, available without GitHub API quota.
+const kUpdateManifestUrl =
+    'https://github.com/$_repository/releases/latest/download/'
+    'yamabiko-android-update.json';
+
 const kUpdateReleaseUrl =
-    'https://api.github.com/repos/jidori0527/marmot-android/releases/latest';
+    'https://api.github.com/repos/$_repository/releases/latest';
 
 class UpdateAsset {
   final String url;

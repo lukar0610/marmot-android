@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 """Writes the update manifest the Android client reads to find a newer build.
 
-    python3 tool/update_manifest.py --version 2.0.17 --dir /opt/data/downloads
+    python3 tool/update_manifest.py --version 2.10.0 --dir dist \
+        --base https://github.com/lukar0610/marmot-android/releases/download/v2.10.0
 
-The directory is where the split APKs live (yamabiko-android-<abi>-<version>.apk);
-the manifest it writes there is yamabiko-android-update.json, served as
-https://dl.1122275.xyz/yamabiko-android-update.json (kUpdateManifestUrl in
-lib/update.dart).
+Run after signing. Upload the generated JSON alongside the APKs.
 """
 import argparse
 import hashlib
@@ -16,7 +14,6 @@ import sys
 import time
 
 ABIS = ["arm64-v8a", "armeabi-v7a", "x86_64"]
-BASE = "https://dl.1122275.xyz"
 
 
 def main() -> int:
@@ -24,7 +21,7 @@ def main() -> int:
     ap.add_argument("--version", required=True)
     ap.add_argument("--dir", required=True)
     ap.add_argument("--notes", default="")
-    ap.add_argument("--base", default=BASE)
+    ap.add_argument("--base", required=True)
     a = ap.parse_args()
 
     apks = {}

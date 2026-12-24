@@ -1,12 +1,12 @@
 name: apk
 
-# The release APKs, one per ABI, as workflow artifacts. Building them here
-# keeps a phone from needing a Go toolchain: the core is bound with gomobile
-# and the Flutter app goes around it the same way android.yml does for the
-# emulator test.
-
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a signed release for a new app version (default branch only)
+        type: boolean
+        default: true
   push:
     branches: [master, main]
     paths:
@@ -16,6 +16,9 @@ on:
       - "go.mod"
       - "go.sum"
       - ".github/workflows/apk.yml"
+      - ".github/scripts/package-apk.sh"
+      - ".github/scripts/publish-apk.sh"
+      - "docs/releases/*.md"
 
 permissions:
   contents: read
@@ -58,8 +61,71 @@ jobs:
           flutter pub get
           flutter build apk --release --split-per-abi
           ls -la build/app/outputs/flutter-apk/
+      # Transfer only APKs. The signing credentials never enter the build runner.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: intermediate-apks
+          path: mobile/trial/build/app/outputs/flutter-apk/app-*-release.apk
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  package:
+    needs: apk
+    runs-on: ubuntu-latest
+    outputs:
+      signed: ${{ steps.package.outputs.signed }}
+      version: ${{ steps.package.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: intermediate-apks
+          path: input
+      - name: Sign APKs, verify certificates and generate the update manifest
+        id: package
+        env:
+          KEYSTORE_BASE64: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
+          STORE_PASSWORD: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
+          KEY_ALIAS: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && secrets.ANDROID_KEY_ALIAS || '' }}
+          KEY_PASSWORD: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && secrets.ANDROID_KEY_PASSWORD || '' }}
+        run: bash .github/scripts/package-apk.sh
       - uses: actions/upload-artifact@v4
         with:
           name: marmot-android-apk
-          path: mobile/trial/build/app/outputs/flutter-apk/*.apk
+          path: dist/
           if-no-files-found: error
+          overwrite: true
+      - name: Reject an explicit release request without a signing key
+        if: inputs.publish && steps.package.outputs.signed != 'true'
+        run: |
+          echo "::error::Release requires the default branch and all four Android signing secrets."
+          exit 1
+
+  release:
+    needs: package
+    if: >-
+      needs.package.outputs.signed == 'true' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      (github.event_name == 'push' || inputs.publish)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: marmot-release-${{ needs.package.outputs.version }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: marmot-android-apk
+          path: dist
+      - name: Publish a new version to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.package.outputs.version }}
+        run: bash .github/scripts/publish-apk.sh

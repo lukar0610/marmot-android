@@ -21,3 +21,10 @@
 /logo/
 /.scratch/
 /pathbench-results/
+
+# Android release signing material (keep outside the checkout)
+*.jks
+*.keystore
+*.p12
+*.pfx
+key.properties
