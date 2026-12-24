@@ -35,8 +35,13 @@ for abi in "${abis[@]}"; do
     --debuggable-apk-permitted false --v4-signing-enabled false \
     --out "$apk" "input/app-$abi-release.apk"
   "$tools/zipalign" -c 4 "$apk"
-  actual=$("$tools/apksigner" verify --print-certs "$apk" | sed -nE 's/^Signer #[0-9]+ certificate SHA-256 digest: //p')
-  [[ $actual == "$cert" ]] || { echo "::error::Unexpected signing certificate: $abi"; exit 1; }
+  # Build Tools 37 prints "V3.0 Signer:" instead of "Signer #1". Compare
+  # every distinct certificate digest; never accept an empty or mixed set.
+  actual=$("$tools/apksigner" verify --print-certs "$apk" |
+    awk '/ certificate SHA-256 digest: / {print tolower($NF)}' | sort -u)
+  [[ $actual == "$cert" ]] || {
+    echo "::error::Unexpected signing certificate for $abi (expected $cert, found ${actual:-none})"; exit 1;
+  }
 done
 rm -f "$ks"
 unset STORE_PASSWORD KEY_PASSWORD KEY_ALIAS
