@@ -19,7 +19,7 @@ func TestParseURI(t *testing.T) {
 	if n.Password != "p@ss" {
 		t.Errorf("password = %q, want p@ss", n.Password)
 	}
-	if n.Server != "1.2.3.4:443" || n.Transport != "tcp" || n.SNI != "www.bing.com" {
+	if n.Server != "1.2.3.4:443" || n.Transport != "udp" || n.SNI != "" {
 		t.Errorf("node = %+v", n)
 	}
 	if !n.Obfs || n.ObfsPrefix != "tls" || n.Name != "Tokyo" {
@@ -53,23 +53,23 @@ func TestParseURIQuicObfs(t *testing.T) {
 func TestURIRoundTrip(t *testing.T) {
 	for _, want := range []Node{
 		{Name: "Osaka", Server: "ex.example:15300", Password: "s3cr3t", Transport: "udp"},
-		{Name: "TLS-443", Server: "1.1.1.1:443", Password: "p@ss w/sym", Transport: "tcp", Obfs: true, ObfsPrefix: "tls", SNI: "a.b.com"},
+		{Name: "TLS-443", Server: "1.1.1.1:443", Password: "p@ss w/sym", Transport: "udp", Obfs: true, ObfsPrefix: "tls"},
 		{Name: "FakeTCP", Server: "2.2.2.2:15300", Password: "pw", Transport: "faketcp"},
 		{Name: "FakeTCPAuto", Server: "3.3.3.3:15300", Password: "pw", Transport: "faketcp-auto"},
 		// Obfuscation on with the prefix none (the client calls it QUIC):
 		// the link spells it obfs=quic.
 		{Name: "QUIC", Server: "4.4.4.4:15300", Password: "pw", Transport: "udp", Obfs: true, ObfsPrefix: "none"},
 		{Name: "Look", Server: "198.51.100.4:443", Password: "pw", Transport: "udp", Look: "quic", SNI: "www.example.org"},
-		{Name: "Look-TCP", Server: "198.51.100.4:443", Password: "pw", Transport: "tcp", Look: "tls", SNI: "www.example.org"},
+		{Name: "Additional", Server: "198.51.100.4:443", Password: "pw", Transport: "udp", Also: "192.0.2.5:123", IP: "10.9.0.5/24"},
 		{Name: "Look-FakeTCP", Server: "198.51.100.4:443", Password: "pw", Transport: "faketcp", Look: "tls", SNI: "www.example.org"},
 		{Name: "Look-FakeTCPAuto", Server: "198.51.100.4:443", Password: "pw", Transport: "faketcp-auto", Look: "quic", SNI: "www.example.org"},
 	} {
-		got, err := ParseURI(want.URI())
+		got, err := ParseURI(URI(want))
 		if err != nil {
-			t.Fatalf("re-parse %q: %v", want.URI(), err)
+			t.Fatalf("re-parse %q: %v", URI(want), err)
 		}
 		if got != want {
-			t.Errorf("round-trip\n got=%+v\nwant=%+v\n(uri=%s)", got, want, want.URI())
+			t.Errorf("round-trip\n got=%+v\nwant=%+v\n(uri=%s)", got, want, URI(want))
 		}
 	}
 }
@@ -84,7 +84,7 @@ func TestParseURIRejects(t *testing.T) {
 		"tsubasa://p@h:1?obfs=bogus",                                // bad obfs mode
 		"tsubasa://p@h:1?look=http&sni=a.example",                   // a look that is not one
 		"tsubasa://p@h:1?look=quic",                                 // the look without the name to ask for
-		"tsubasa://p@h:1?look=quic&sni=a.example&transport=tcp",     // the look is for UDP
+		"tsubasa://p@h:1?look=quic&sni=a.example&obfs=quic",         // the look and QUIC obfuscation conflict
 		"tsubasa://p@h:1?look=quic&sni=a.example&obfs=tls",          // the look and the obfuscation both
 		"tsubasa://p@h:1?look=tls&sni=a.example",                    // the TLS look is for TCP
 		"tsubasa://p@h:1?look=tls&transport=tcp",                    // and needs its name too
@@ -176,7 +176,7 @@ func TestParseURIWithTheLook(t *testing.T) {
 	if n.Look != "quic" || n.SNI != "www.example.org" || n.Transport != "udp" || n.Obfs || n.Name != "Kyoto" {
 		t.Fatalf("parsed %+v", n)
 	}
-	if uri := n.URI(); !strings.Contains(uri, "look=quic") || !strings.Contains(uri, "sni=www.example.org") {
+	if uri := URI(n); !strings.Contains(uri, "look=quic") || !strings.Contains(uri, "sni=www.example.org") {
 		t.Fatalf("the link written back is %s", uri)
 	}
 	// obfs=none beside the look is no obfuscation, and so no contradiction.
@@ -185,14 +185,14 @@ func TestParseURIWithTheLook(t *testing.T) {
 	}
 	// A link without a look has none, and says nothing of one.
 	plain, err := ParseURI("tsubasa://pw@198.51.100.4:443#Plain")
-	if err != nil || plain.Look != "" || strings.Contains(plain.URI(), "look") {
-		t.Fatalf("a plain link: %+v, %v, written back as %s", plain, err, plain.URI())
+	if err != nil || plain.Look != "" || strings.Contains(URI(plain), "look") {
+		t.Fatalf("a plain link: %+v, %v, written back as %s", plain, err, URI(plain))
 	}
 }
 
 // A link may say that its node is reached through a chain of relays, and the
-// chain's password: it comes back out of the link as it went in, and a chain,
-// which carries datagrams, is not said together with the TCP transport.
+// chain's password: it comes back out of the link as it went in, including after
+// migration from the old TCP transport.
 func TestParseURIWithAChain(t *testing.T) {
 	n, err := ParseURI("tsubasa://own@relay.example:15300?obfs=tls&via=the+chain%27s#home")
 	if err != nil {
@@ -201,11 +201,11 @@ func TestParseURIWithAChain(t *testing.T) {
 	if n.Password != "own" || n.Via != "the chain's" || n.Server != "relay.example:15300" || !n.Obfs {
 		t.Fatalf("parsed %+v", n)
 	}
-	back, err := ParseURI(n.URI())
+	back, err := ParseURI(URI(n))
 	if err != nil || back != n {
 		t.Fatalf("the link of %+v came back as %+v (%v)", n, back, err)
 	}
-	if _, err := ParseURI("tsubasa://own@relay.example:443?transport=tcp&via=x#home"); err == nil {
-		t.Fatal("a chain over the TCP transport was taken")
+	if migrated, err := ParseURI("tsubasa://own@relay.example:443?transport=tcp&via=x#home"); err != nil || migrated.Transport != "udp" || migrated.Via != "x" {
+		t.Fatal("legacy TCP link did not migrate to UDP")
 	}
 }

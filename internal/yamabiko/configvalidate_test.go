@@ -424,10 +424,10 @@ tun-addr = "10.9.0.2/24"
 `
 	for name, extra := range map[string]string{
 		"the look with its name":                                       "look = \"quic\"\nlook-name = \"www.example.org\"\n",
-		"the TLS look over tcp":                                        "look = \"tls\"\nlook-name = \"www.example.org\"\ntransport = \"tcp\"\n",
+		"the TLS look of the TCP channel, read as UDP's":               "look = \"tls\"\nlook-name = \"www.example.org\"\ntransport = \"tcp\"\ntcp-sni = \"www.example.org\"\ntcp-insecure = \"yes\"\n",
 		"the TLS look under TCP headers":                               "look = \"tls\"\nlook-name = \"www.example.org\"\ntransport = \"faketcp\"\n",
 		"the look named for UDP where TCP headers are the fallback":    "look = \"quic\"\nlook-name = \"www.example.org\"\ntransport = \"faketcp-auto\"\n",
-		"the look named for UDP where TCP is the fallback":             "look = \"quic\"\nlook-name = \"www.example.org\"\ntransport = \"auto\"\n",
+		"the look named for UDP where the TCP channel was next":        "look = \"quic\"\nlook-name = \"www.example.org\"\ntransport = \"auto\"\n",
 		"no look, written none":                                        "look = \"none\"\n",
 		"a name kept without the look, as a form keeps what was typed": "look = \"none\"\nlook-name = \"www.example.org\"\n",
 	} {
@@ -437,10 +437,8 @@ tun-addr = "10.9.0.2/24"
 	}
 	for name, tc := range map[string]struct{ extra, want string }{
 		"the look without a name":         {"look = \"quic\"\n", "look-name"},
-		"the QUIC look over tcp":          {"look = \"quic\"\nlook-name = \"www.example.org\"\ntransport = \"tcp\"\n", `which is "tls"`},
-		"the TLS look over udp":           {"look = \"tls\"\nlook-name = \"www.example.org\"\n", `which is "quic"`},
+		"the TLS look with UDP first":     {"look = \"tls\"\nlook-name = \"www.example.org\"\ntransport = \"faketcp-auto\"\n", `which is "quic"`},
 		"the QUIC look under TCP headers": {"look = \"quic\"\nlook-name = \"www.example.org\"\ntransport = \"faketcp\"\n", `which is "tls"`},
-		"a look and a TLS of its own":     {"look = \"tls\"\nlook-name = \"www.example.org\"\ntransport = \"tcp\"\ntcp-sni = \"www.example.org\"\n", "tcp-sni"},
 		"the look and the obfuscation":    {"look = \"quic\"\nlook-name = \"www.example.org\"\n[obfs]\nenabled = true\n", "obfuscation"},
 		"a look that is not one":          {"look = \"http\"\nlook-name = \"www.example.org\"\n", "look"},
 	} {
@@ -477,5 +475,34 @@ func TestFieldsWriteTheLook(t *testing.T) {
 	}
 	if len(targets) != 1 || targets[0].Look != "quic" || targets[0].SNI != "www.example.org" {
 		t.Fatalf("probe targets %+v", targets)
+	}
+}
+
+// What is set for the adapter and for the proxy stays in the file while
+// yamabiko is the other; without a mode an address to listen at makes a proxy.
+func TestAModeKeepsWhatIsSetForTheOther(t *testing.T) {
+	const both = "exits = [\"a=192.0.2.1:15300\"]\npassword = \"p\"\ntun-addr = \"10.9.0.2/24\"\nsocks-listen = \"127.0.0.1:7890\"\n"
+	for _, c := range []struct{ what, toml, listens, refused string }{
+		{"no mode", both, "127.0.0.1:7890", ""},
+		{"adapter", "mode = \"adapter\"\n" + both, "", ""},
+		{"proxy", "mode = \"proxy\"\n" + both, "127.0.0.1:7890", ""},
+		{"an adapter with servers", "mode = \"adapter\"\nnodes = [\"tsubasa://p@192.0.2.1:15300#a\"]\ntun-addr = \"10.9.0.2/24\"\nsocks-listen = \"127.0.0.1:7890\"\n", "", ""},
+		{"a proxy with a gateway set", "mode = \"proxy\"\n" + both + "[gateway]\nenabled = true\n", "127.0.0.1:7890", ""},
+		{"no mode, and a gateway set", both + "[gateway]\nenabled = true\n", "127.0.0.1:7890", "gateway.enabled"},
+		{"a proxy with nowhere to listen", "mode = \"proxy\"\nexits = [\"a=192.0.2.1:15300\"]\npassword = \"p\"\ntun-addr = \"10.9.0.2/24\"\n", "", "socks-listen"},
+		{"no such mode", "mode = \"both\"\n" + both, "127.0.0.1:7890", "neither"},
+	} {
+		d := mustDoc(t, c.toml)
+		err := validateYamabikoDoc(d)
+		if got := proxyListen(d); got != c.listens || (err == nil) != (c.refused == "") || err != nil && !strings.Contains(err.Error(), c.refused) {
+			t.Errorf("%s: listens at %q, %v", c.what, got, err)
+		}
+		if err != nil {
+			continue
+		}
+		again := mustDoc(t, composeTOML(fieldsFromDoc(d), "p"))
+		if proxyListen(again) != c.listens || again.Str("socks-listen", "") != d.Str("socks-listen", "") || again.Bool("gateway.enabled", false) != d.Bool("gateway.enabled", false) {
+			t.Errorf("%s: written by the form as\n%s", c.what, composeTOML(fieldsFromDoc(d), "p"))
+		}
 	}
 }

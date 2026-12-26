@@ -62,6 +62,7 @@ Map<String, dynamic> fields() => {
       'tun': 'yamabiko0',
       'tun_mtu': 1380,
       'mtu': 1452,
+      'mode': '',
       'socks_listen': '',
       'dns': ['1.1.1.1', '8.8.8.8'],
       'fec_enabled': true,
@@ -76,8 +77,6 @@ Map<String, dynamic> fields() => {
       'look_name': '',
       'paths': 4,
       'transport': 'udp',
-      'tcp_sni': '',
-      'tcp_insecure': false,
       'policy': 'auto',
       'window': 'auto',
       'calibrate': true,
@@ -193,6 +192,7 @@ void main() {
     expect(durationParts('1h0m0s'), ('1', 'h'));
     expect(durationParts('15m0s'), ('15', 'm'));
     expect(durationParts('0s'), ('0', 's'));
+    expect(durationParts('0'), ('0', 's'));
     expect(durationParts('1h30m'), isNull);
     expect(durationParts('soon'), isNull);
     expect(durationParts(''), isNull);
@@ -223,19 +223,8 @@ void main() {
           reason: server);
     }
     expect(nodeProblem(node({'server': '[2001:db8::1]:443'})), isNull);
-    expect(nodeProblem(node({'look': 'quic'})),
-        'The look needs the name of the site to ask for.');
+    expect(nodeProblem(node({'look': 'quic'})), 'Name the site to visit.');
     expect(nodeProblem(node({'look': 'quic', 'sni': 'a.example'})), isNull);
-    expect(
-        nodeProblem(
-            node({'look': 'quic', 'sni': 'a.example', 'transport': 'tcp'})),
-        'The QUIC look goes over UDP.');
-    expect(nodeProblem(node({'look': 'tls', 'sni': 'a.example'})),
-        'The TLS look goes over TCP or fake-TCP.');
-    expect(
-        nodeProblem(
-            node({'look': 'tls', 'sni': 'a.example', 'transport': 'faketcp'})),
-        isNull);
   });
 
   testWidgets('raw config cannot be saved before loading succeeds',
@@ -346,6 +335,7 @@ void main() {
       'route_refresh',
       'streams_tcp',
       'streams_udp',
+      'streams_http3',
       'gateway_enabled',
       'gateway_lan',
       'socks_allow',
@@ -366,7 +356,8 @@ void main() {
         find.text(
             '203.0.113.10:443 · udp · obfuscated · from the subscription'),
         findsOneWidget);
-    expect(find.text('203.0.113.7:443 · udp · QUIC look'), findsOneWidget);
+    expect(find.text('203.0.113.7:443 · udp · as a visit to www.example.org'),
+        findsOneWidget);
     // No link is shown, and no password.
     expect(find.textContaining('tsubasa://'), findsNothing);
     expect(find.textContaining('pw1'), findsNothing);
@@ -388,23 +379,30 @@ void main() {
     expect(find.text('Another server has that name.'), findsOneWidget);
     await tester.enterText(find.byKey(const ValueKey('node-name')), 'omiya');
     await tester.enterText(find.byKey(const ValueKey('node-password')), 'pw3');
-    // Over TCP the look on offer is TLS, and it asks for a site's name.
-    await choose(tester, find.byKey(const ValueKey('node-transport')), 'TCP');
+    // Dressed as a visit to a site, which over fake-TCP is TLS, it needs one.
+    // On Windows it is said, once it is chosen, that fake-TCP goes by a driver.
+    fakeTcpByDriver = true;
+    addTearDown(() => fakeTcpByDriver = Platform.isWindows);
+    expect(find.textContaining('WinDivert'), findsNothing);
+    await choose(
+        tester, find.byKey(const ValueKey('node-transport')), 'Fake-TCP');
+    expect(find.textContaining('WinDivert'), findsOneWidget);
     await choose(
         tester,
         find.byWidgetPredicate((w) =>
             w.key is ValueKey<String> &&
             (w.key as ValueKey<String>).value.startsWith('node-disguise')),
-        'TLS look');
+        'As a visit to a site');
     await tester.tap(find.byKey(const ValueKey('node-done')));
     await tester.pumpAndSettle();
-    expect(find.text('The look needs the name of the site to ask for.'),
-        findsOneWidget);
+    expect(find.text('Name the site to visit.'), findsOneWidget);
     await tester.enterText(
         find.byKey(const ValueKey('node-sni')), 'www.example.com');
     await tester.tap(find.byKey(const ValueKey('node-done')));
     await tester.pumpAndSettle();
-    expect(find.text('203.0.113.9:443 · tcp · TLS look'), findsOneWidget);
+    expect(
+        find.text('203.0.113.9:443 · faketcp · as a visit to www.example.com'),
+        findsOneWidget);
 
     // The one yamabiko starts on is renamed: it is started on still, and the
     // lane set to it follows.
@@ -438,7 +436,7 @@ void main() {
       'name': 'omiya',
       'server': '203.0.113.9:443',
       'password': 'pw3',
-      'transport': 'tcp',
+      'transport': 'faketcp',
       'obfs': false,
       'obfs_prefix': '',
       'sni': 'www.example.com',
@@ -453,6 +451,87 @@ void main() {
     await tester.pumpAndSettle();
     sent = (await f.save(tester))!;
     expect(sent['active'], 'sendai');
+  });
+
+  testWidgets(
+      'one disguise at a time, named for the transport; with servers it is '
+      'theirs', (tester) async {
+    final f = Form(fields()
+      ..['node_specs'] = <Map<String, dynamic>>[]
+      ..['nodes'] = <String>[]
+      ..['exits'] = ['a=198.51.100.1:15300']
+      ..['active'] = 'a'
+      ..['hop'] = ''
+      ..remove('lanes'));
+    // What holds for a new session where nothing is set goes by the disguise.
+    String? unset() => tester
+        .widget<TextField>(find
+            .descendant(of: setting('hop'), matching: find.byType(TextField))
+            .first)
+        .decoration!
+        .hintText;
+    await f.open(tester);
+    await tester.tap(find.byKey(const ValueKey('to:wire')));
+    await tester.pumpAndSettle();
+    expect(unset(), isNull);
+    for (final (transport, look) in [
+      ('UDP, or fake-TCP where it is faster', 'quic'),
+      ('Fake-TCP', 'tls'),
+      ('UDP', 'quic'),
+    ]) {
+      // What was saved is read again, and here it is what it was at first.
+      await choose(tester, setting('disguise'), 'As a visit to a site');
+      await tester.enterText(setting('look_name'), 'www.example.org');
+      expect(unset(), '15');
+      await choose(tester, setting('transport'), transport);
+      final sent = (await f.save(tester))!;
+      expect((
+        sent['look'],
+        sent['look_name'],
+        sent['obfs_enabled']
+      ), (
+        look,
+        'www.example.org',
+        false
+      ), reason: transport);
+    }
+    await choose(tester, setting('disguise'), 'As a visit to a site');
+    await choose(tester, setting('disguise'), 'Obfuscation');
+    expect(unset(), isNull);
+    await tester.enterText(
+        find
+            .descendant(
+                of: setting('hop'), matching: find.byType(TextFormField))
+            .first,
+        '0'); // never, whatever it looks like
+    final sent = (await f.save(tester))!;
+    expect((sent['look'], sent['obfs_enabled']), ('none', true));
+    expect(sent['hop'], '0m');
+
+    // With servers these would do nothing, and are not there to be set; a new
+    // session goes by the look of each.
+    await tester.pumpWidget(const SizedBox());
+    final servers = fields()..['hop'] = '';
+    final specs = servers['node_specs'] as List;
+    for (final n in specs) {
+      (n as Map)['look'] = 'quic';
+    }
+    final g = Form(servers);
+    await g.open(tester);
+    await tester.tap(find.byKey(const ValueKey('to:wire')));
+    await tester.pumpAndSettle();
+    expect(unset(), '15');
+    await tester.pumpWidget(const SizedBox());
+    (specs.last as Map)['look'] = '';
+    await g.open(tester);
+    await tester.tap(find.byKey(const ValueKey('to:wire')));
+    await tester.pumpAndSettle();
+    expect(unset(), isNull);
+    expect(setting('disguise'), findsNothing);
+    expect(setting('transport'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('to-servers')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('add-node')), findsOneWidget);
   });
 
   testWidgets(
@@ -593,14 +672,27 @@ void main() {
     expect(fieldOf('tun_addr'), findsNothing);
     expect(tester.widget<TextFormField>(fieldOf('socks_listen')).initialValue,
         '127.0.0.1:1080');
-    await tester.enterText(fieldOf('socks_listen'), '0.0.0.0:1080');
+    await tester.enterText(fieldOf('socks_listen'), '0.0.0.0:7890');
     var sent = (await f.save(tester))!;
-    expect(sent['socks_listen'], '0.0.0.0:1080');
-    await tester.tap(
-        find.descendant(of: setting('mode'), matching: find.text('Adapter')));
-    await tester.pumpAndSettle();
+    expect((sent['mode'], sent['socks_listen']), ('proxy', '0.0.0.0:7890'));
+    // What is set for the one is there still after a turn as the other, saved
+    // and read again.
+    Future<void> turn(String mode) async {
+      f.given = sent;
+      await tester.tap(find.text('Reload'));
+      await tester.pumpAndSettle();
+      await tester
+          .tap(find.descendant(of: setting('mode'), matching: find.text(mode)));
+      await tester.pumpAndSettle();
+    }
+
+    await turn('Adapter');
+    expect(fieldOf('tun_addr'), findsOneWidget);
     sent = (await f.save(tester))!;
-    expect(sent['socks_listen'], '');
+    expect((sent['mode'], sent['socks_listen']), ('adapter', '0.0.0.0:7890'));
+    await turn('Proxy');
+    expect(tester.widget<TextFormField>(fieldOf('socks_listen')).initialValue,
+        '0.0.0.0:7890');
   });
 
   testWidgets(
@@ -708,7 +800,7 @@ void main() {
     expect((await f.save(tester))!['active'], 'tokyo');
 
     // As a proxy: said where the mode is chosen and where the servers are,
-    // and the gateway, which is the adapter's, is turned off.
+    // and the gateway, which is the adapter's, waits for it.
     f.given = fields()..['gateway_enabled'] = true;
     await tester.tap(find.text('Reload'));
     await tester.pumpAndSettle();
@@ -722,7 +814,8 @@ void main() {
     expect(find.textContaining('As a proxy yamabiko does not go by servers'),
         findsOneWidget);
     sent = (await f.save(tester))!;
-    expect(sent['gateway_enabled'], isFalse);
+    expect(sent['mode'], 'proxy');
+    expect(sent['gateway_enabled'], isTrue);
     expect(sent['socks_listen'], '127.0.0.1:1080');
   });
 
@@ -784,11 +877,16 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     // What goes to the core and comes back takes real time.
+    // It is over when nothing on the page is waiting any more.
     Future<void> real() async {
-      for (var i = 0; i < 6; i++) {
+      for (var i = 0, quiet = 0; quiet < 3; i++) {
+        expect(i, lessThan(60), reason: 'still waiting for the core');
         await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 150)));
-        await tester.pump(const Duration(milliseconds: 50));
+            () => Future<void>.delayed(const Duration(milliseconds: 100)));
+        await tester.pump(const Duration(milliseconds: 20));
+        quiet = find.byType(CircularProgressIndicator).evaluate().isEmpty
+            ? quiet + 1
+            : 0;
       }
     }
 
@@ -815,6 +913,23 @@ void main() {
         .firstMatch(file.readAsStringSync())![1]!;
     expect(find.textContaining(secret), findsNothing);
 
+    // Dressed as a visit to a site, over each transport: the core takes it.
+    await to(SettingsSection.wire);
+    await choose(tester, setting('disguise'), 'As a visit to a site');
+    await tester.enterText(setting('look_name'), 'www.example.org');
+    for (final (transport, look) in [
+      ('UDP, or fake-TCP where it is faster', 'quic'),
+      ('Fake-TCP', 'tls'),
+      ('UDP', 'quic'),
+    ]) {
+      await choose(tester, setting('transport'), transport);
+      expect(await save(), startsWith('saved'), reason: transport);
+      expect(file.readAsStringSync(), contains('look = "$look"'));
+    }
+    await choose(tester, setting('disguise'), 'Obfuscation');
+    expect(await save(), startsWith('saved'));
+    expect(file.readAsStringSync(), isNot(contains('look = ')));
+
     // The adapter in the proxy's place, and a server given by its link,
     // written in an order of its own.
     await to(SettingsSection.mode);
@@ -833,12 +948,15 @@ void main() {
     expect(await save(), startsWith('saved'));
     // Read again from the core: the link is a server now, taken apart by it.
     expect(find.text('sendai'), findsOneWidget);
-    expect(find.text('127.0.0.1:39764 · udp · QUIC look'), findsOneWidget);
+    expect(find.text('127.0.0.1:39764 · udp · as a visit to www.example.org'),
+        findsOneWidget);
     expect(find.text('added when saved'), findsNothing);
     var written = file.readAsStringSync();
     expect(written, contains('nodes  = ["$link"]'));
     expect(written, contains('tun-addr = "10.9.0.2/24"'));
-    expect(written, isNot(contains('socks-listen')));
+    // The proxy's address stays, for a turn back.
+    expect(written, contains('mode = "adapter"'));
+    expect(written, contains('socks-listen'));
     expect(written, contains('password = "$secret"'));
     // The exit that was started on is not a server: the first server is.
     expect(written, isNot(contains('active')));

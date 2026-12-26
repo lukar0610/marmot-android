@@ -24,6 +24,8 @@ final class TunnelModel: ObservableObject {
   @Published private(set) var busy = false
   @Published var problem: String?
   @Published private(set) var active = ""
+  @Published private(set) var waiting = false  // for the exit's first answer
+  @Published private(set) var silent = false  // the extension answers nothing it is asked
   @Published private(set) var exits: [String] = []
   @Published private(set) var lanes: [Lane] = []
   @Published private(set) var bytesUp: Int64 = 0
@@ -32,7 +34,7 @@ final class TunnelModel: ObservableObject {
 
   private var manager: NETunnelProviderManager?
   private var observer: NSObjectProtocol?
-  private var poll: Task<Void, Never>?
+  private var watching: Task<Void, Never>?
 
   var version: String { MobileVersion() }
   var connected: Bool { status == .connected }
@@ -86,20 +88,53 @@ final class TunnelModel: ObservableObject {
 
   private func statusChanged() {
     guard let manager else { return }
+    let was = status
     status = manager.connection.status
-    poll?.cancel()
-    poll = nil
+    watching?.cancel()
+    watching = nil
     if status == .connected {
-      poll = Task { [weak self] in
+      // Each question says which answer it has, and is answered once there is
+      // another: nothing is asked while nothing changes.
+      watching = Task { [weak self] in
+        var since = ""
         while !Task.isCancelled {
-          await self?.refresh()
-          try? await Task.sleep(nanoseconds: 2_000_000_000)
+          since = await self?.refresh(since: since) ?? ""
+          try? await Task.sleep(nanoseconds: 1_000_000_000)
         }
+      }
+      Task { [weak self] in
+        try? await Task.sleep(nanoseconds: 5_000_000_000)
+        guard let self, self.connected else { return }
+        self.silent = self.exits.isEmpty
       }
     } else if status == .disconnected || status == .invalid {
       active = ""
+      waiting = false
+      silent = false
       exits = []
       lanes = []
+      if status == .disconnected, was != .disconnected, was != .invalid { sayWhy(manager) }
+    }
+  }
+
+  /// Shows why the tunnel ended, or did not start, where a reason was given: by
+  /// the extension or, for one that it ended itself, by the system. There is none
+  /// where the person turned it off. (Asked of a configuration the system has not
+  /// got yet, status .invalid, the system's call brings the application down.)
+  private func sayWhy(_ manager: NETunnelProviderManager) {
+    manager.connection.fetchLastDisconnectError { [weak self] error in
+      guard let error = error as NSError? else { return }
+      let ended =
+        error.domain == NEVPNConnectionErrorDomain
+        && error.code == NEVPNConnectionError.pluginFailed.rawValue
+      let text =
+        ended
+        ? NSLocalizedString(
+          "The system ended the tunnel: most likely it took more memory than it may.", comment: "")
+        : error.localizedDescription
+      Task { @MainActor in
+        if self?.status == .disconnected { self?.problem = text }  // and not on again since
+      }
     }
   }
 
@@ -168,10 +203,15 @@ final class TunnelModel: ObservableObject {
     return try? JSONDecoder().decode(TunnelAnswer.self, from: data)
   }
 
-  /// Reads the tunnel's status and what it has logged since last time.
-  func refresh() async {
-    if let answer = await control("GET", "/status"), answer.status == 200 {
-      take(status: answer.body)
+  /// Reads the tunnel's status and what it has logged since last time. The
+  /// status is another than the one marked `since`, if that is given, and
+  /// waited for; returns the mark of the new one.
+  @discardableResult
+  func refresh(since: String = "") async -> String {
+    var mark = ""
+    let target = since.isEmpty ? "/status" : "/status?since=\(since)"
+    if let answer = await control("GET", target), answer.status == 200 {
+      mark = take(status: answer.body)
     }
     if let data = await send(TunnelRequest(op: "logs")),
       let text = String(data: data, encoding: .utf8), !text.isEmpty
@@ -179,14 +219,19 @@ final class TunnelModel: ObservableObject {
       log.append(contentsOf: text.split(separator: "\n").map(String.init))
       if log.count > 400 { log.removeFirst(log.count - 400) }
     }
+    return mark
   }
 
-  private func take(status body: String) {
+  /// Shows a status, and returns its mark.
+  @discardableResult
+  private func take(status body: String) -> String {
     guard let data = body.data(using: .utf8),
       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-    else { return }
+    else { return "" }
     active = json["active"] as? String ?? ""
+    waiting = json["waiting"] != nil
     exits = json["exits"] as? [String] ?? []
+    silent = false
     let stats = json["stats"] as? [String: Any] ?? [:]
     bytesUp = (stats["bytes_up"] as? NSNumber)?.int64Value ?? 0
     bytesDown = (stats["bytes_down"] as? NSNumber)?.int64Value ?? 0
@@ -195,6 +240,7 @@ final class TunnelModel: ObservableObject {
         name: $0["name"] as? String ?? "", exit: $0["exit"] as? String ?? "",
         on: $0["on"] as? String ?? "", closed: $0["closed"] as? Bool ?? false)
     }
+    return json["since"] as? String ?? ""
   }
 
   /// Moves to another exit or node, or sets a lane to one, without a restart:

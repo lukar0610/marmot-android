@@ -28,7 +28,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
       completionHandler(problem("the VPN configuration carries no yamabiko configuration"))
       return
     }
-    MobileSetMemoryLimit(Shared.memoryLimitMB)
+    MobileSetMemoryLimit(memoryLimit())
     // The keys the application derived: deriving one here would take 64 MiB,
     // more than this process is allowed.
     if let keys = conf[Shared.keysKey] as? String, !keys.isEmpty {
@@ -40,7 +40,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     adapter.flow = packetFlow
     let state = stateDirectory()
 
-    // StartTunnel waits for the tunnel to come up, twenty seconds at most.
+    // StartTunnel waits a few seconds for the exit, and is up without it then.
     DispatchQueue.global(qos: .userInitiated).async {
       var error: NSError?
       let settings = MobileStartTunnel(config, state, self.adapter, &error)
@@ -70,6 +70,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
   override func stopTunnel(
     with reason: NEProviderStopReason, completionHandler: @escaping () -> Void
   ) {
+    log.notice("stopped, for reason \(reason.rawValue, privacy: .public)")
     reading = false
     watch?.cancel()
     watch = nil
@@ -189,6 +190,16 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
   }
 
   // MARK: small things
+
+  /// What the Go runtime is told to keep within, in megabytes. The system ends
+  /// this process the moment it passes its allowance, 50 MB on the versions
+  /// known, and leaves no report of it: to the person the VPN has turned itself
+  /// off. So the core gets what is left of that now, less what it goes over its
+  /// limit by for a moment (2 MB) and what the rest of the process grows by.
+  private func memoryLimit() -> Int {
+    let left = Int(os_proc_available_memory()) >> 20  // zero where the system does not say
+    return left == 0 ? 34 : max(left - 4, 16)
+  }
 
   /// Where the core keeps what its probes found, between runs.
   private func stateDirectory() -> String {

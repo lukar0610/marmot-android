@@ -35,7 +35,12 @@ void main() {
     });
     expect(s.finishing, {'tokyo': 2});
     expect(s.moved?['took_ms'], 344);
-    expect(Status.fromJson({'active': 'a', 'exits': ['a']}).finishing, isEmpty);
+    expect(
+        Status.fromJson({
+          'active': 'a',
+          'exits': ['a']
+        }).finishing,
+        isEmpty);
   });
 
   test('a core that can only move on a restart says so, and that is told apart',
@@ -113,5 +118,6 @@ void main() {
     await shoot('move-done');
     await tester.pumpWidget(const SizedBox());
   },
-      skip: previewDir.isEmpty); // pass --dart-define=PREVIEW=<directory> to draw them
+      skip: previewDir
+          .isEmpty); // pass --dart-define=PREVIEW=<directory> to draw them
 }

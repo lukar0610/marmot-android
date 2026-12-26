@@ -1,8 +1,10 @@
 # yamabiko on Windows
 
-yamabiko runs on Windows using **Wintun** (WireGuard's TUN driver). tsubasa adds
-no new Go dependency for this — it calls `wintun.dll` directly through
-`golang.org/x/sys/windows` — but the DLL is a runtime artifact you must provide.
+The panel in the release's archive does all of this from a server's link (the
+README, *Getting started*). This page is for running yamabiko by hand.
+
+yamabiko runs on Windows using **Wintun** (WireGuard's TUN driver): `wintun.dll`
+has to be beside it. The release archive has it, so there steps 1 and 2 are done.
 
 ## Setup
 
@@ -30,19 +32,21 @@ no new Go dependency for this — it calls `wintun.dll` directly through
    ```
 
    yamabiko creates the Wintun adapter, assigns its address via `netsh`, and
-   installs the split tunnel: domestic addresses stay on your normal
-   connection, everything else goes through the tunnel. Existing on-link routes (your LAN, the adapter
-   subnet) are left alone. On exit it removes the adapter and its routes.
+   installs the split tunnel: the networks kept direct (`route.domestic`,
+   `route.direct`) stay on your normal connection, everything else goes through
+   the tunnel. Existing on-link routes (your LAN, the adapter subnet) are left
+   alone. On exit it removes the adapter and its routes.
 
 ## Notes
 
 - **Routing.** Besides the split by address, yamabiko routes by application
   (`[apps]`) and by name (rules in `route.rules`, and names sorted at the DNS
   question; see the README).
-- **Routes go in through the IP Helper API.** The ~8800 prefixes of the
-  built-in list are added, and on exit removed, by direct calls rather than `netsh`: a tenth of
-  a second to add them where `netsh` took seven. They are in
-  the active store: a reboot clears them, whatever happened to the process.
+- **Routes go in through the IP Helper API.** One for each network kept direct,
+  some 5,500 with `domestic = "cn"`, added and on exit removed by direct calls
+  rather than `netsh`: 8,797 took a tenth of a second to add where `netsh` took
+  seven. They are in the active store: a reboot clears them, whatever happened to
+  the process.
 - **Other VPNs.** The "physical" gateway yamabiko keeps direct traffic and its
   own server on is the default route of a hardware interface when there is one,
   so another VPN's adapter is not mistaken for it. Running two tunnels that
@@ -62,6 +66,9 @@ no new Go dependency for this — it calls `wintun.dll` directly through
   the server must leave by a physical adapter: TUN mode pins it there; with
   another VPN's adapter holding the default route, the segments go into that
   VPN instead. Windows dials only: the server runs on Linux.
-- **iOS** isn't covered by this CLI (it needs a Network Extension app).
-- **Gateway/server mode is Linux-only.** Run the tsubasa server (and any
-  `-gateway`) on a Linux box; yamabiko on Windows is the client.
+  With `"faketcp-auto"` the driver is loaded when fake-TCP is first tried: when
+  UDP loses much or answers nothing, or when a download has gone on for some
+  ten seconds. A game's anti-cheat may refuse to run beside such a driver:
+  where that matters, keep to `"udp"`.
+- **The server is another machine.** `-gateway`, which sends the clients' traffic
+  on to the internet, is for Linux and FreeBSD.

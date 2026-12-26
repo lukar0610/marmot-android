@@ -90,10 +90,10 @@ func validateYamabikoDoc(d *conf.Doc) error {
 		}
 	}
 	for _, key := range []string{
-		"calibrate", "pmtu", "verbose", "tcp-insecure", "reorder",
+		"calibrate", "pmtu", "verbose", "reorder",
 		"fec.enabled", "fec.harq", "cc.enabled", "cc.compete", "obfs.enabled",
 		"route.china-direct", "apps.enabled", "names.enabled", "names.auto", "names.remember",
-		"streams.tcp", "streams.udp", "gateway.enabled", "traffic.lookup",
+		"streams.tcp", "streams.udp", "streams.http3", "gateway.enabled", "traffic.lookup",
 	} {
 		if _, err := docBool(d, key); err != nil {
 			return err
@@ -125,16 +125,9 @@ func validateYamabikoDoc(d *conf.Doc) error {
 		return fmt.Errorf("look = %q needs look-name, the server name to ask for", cfg.Look)
 	}
 	// A look is the browser's way of opening a connection over the transport in
-	// use: QUIC over UDP, TLS over TCP. With transport = "auto" it is named for
-	// the UDP attempt, and the TCP fallback takes the TLS one.
+	// use: QUIC over UDP, TLS under TCP headers.
 	if want := lookFor(tp); cfg.Look != "" && cfg.Look != want {
-		if want == "" {
-			return fmt.Errorf("look = %q: transport = %q has no look", cfg.Look, tp)
-		}
 		return fmt.Errorf("look = %q is not the look of transport = %q, which is %q", cfg.Look, tp, want)
-	}
-	if cfg.Look != "" && strings.TrimSpace(d.Str("tcp-sni", "")) != "" {
-		return fmt.Errorf("tcp-sni wraps the stream in a TLS of its own; with a look, the name to ask for goes in look-name alone")
 	}
 	if err := cfg.Validate(); err != nil {
 		return err
@@ -156,9 +149,15 @@ func validateYamabikoDoc(d *conf.Doc) error {
 	if err := validateEndpointList(d); err != nil {
 		return err
 	}
+	switch mode := d.Str("mode", ""); {
+	case mode != "" && mode != "adapter" && mode != "proxy":
+		return fmt.Errorf("mode %q is neither adapter nor proxy", mode)
+	case mode == "proxy" && proxyListen(d) == "":
+		return fmt.Errorf(`mode = "proxy" needs socks-listen, where it listens`)
+	}
 	tunAddr := strings.TrimSpace(d.Str("tun-addr", ""))
 	if tunAddr == "" {
-		if strings.TrimSpace(d.Str("socks-listen", "")) == "" {
+		if proxyListen(d) == "" {
 			return fmt.Errorf("tun-addr required")
 		}
 		tunAddr = socksTunAddr // SOCKS mode's internal netstack default
@@ -216,7 +215,7 @@ func validateYamabikoDoc(d *conf.Doc) error {
 	if _, err := prefixList(d, "gateway.lan"); err != nil {
 		return err
 	}
-	if d.Bool("gateway.enabled", false) && strings.TrimSpace(d.Str("socks-listen", "")) != "" {
+	if d.Bool("gateway.enabled", false) && proxyListen(d) != "" && d.Str("mode", "") == "" {
 		return fmt.Errorf("gateway.enabled needs the network adapter (tun-addr), not socks-listen")
 	}
 	lanes, err := validateLanes(d)
@@ -291,7 +290,7 @@ func validateEndpointList(d *conf.Doc) error {
 		if active := strings.TrimSpace(d.Str("active", "")); active != "" && !seen[active] {
 			return fmt.Errorf("active node %q does not exist", active)
 		}
-		if strings.TrimSpace(d.Str("socks-listen", "")) != "" {
+		if proxyListen(d) != "" {
 			return fmt.Errorf("socks-listen needs exits/server; nodes are not supported in socks mode yet")
 		}
 		return nil
@@ -437,15 +436,11 @@ func validateMTURange(key string, mtu int) error {
 }
 
 // lookFor is the look a transport takes: "quic" where a session opens over UDP,
-// "tls" where it opens over TCP or under TCP headers. A transport that begins
-// over UDP and may change is named for UDP, and takes the TLS look when it
-// changes.
+// "tls" where it opens under TCP headers. A transport that begins over UDP and may
+// change is named for UDP, and takes the TLS look when it changes.
 func lookFor(tp string) string {
-	switch tp {
-	case yamabikoTransportUDP, yamabikoTransportAutoTCP, yamabikoTransportFakeTCPAuto:
-		return "quic"
-	case yamabikoTransportTCP, yamabikoTransportFakeTCP:
+	if tp == yamabikoTransportFakeTCP {
 		return "tls"
 	}
-	return ""
+	return "quic"
 }

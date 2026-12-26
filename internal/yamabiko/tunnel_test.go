@@ -319,7 +319,7 @@ func TestRunTunnelRefusesWhatItCannotDo(t *testing.T) {
 	const head = "exits = [\"a=192.0.2.1:9000\"]\npassword = \"x\"\ntun-addr = \"10.9.0.2/24\"\n"
 	for _, bad := range []struct{ name, text, want string }{
 		{"the proxy mode", head + "socks-listen = \"127.0.0.1:39999\"\n", "socks-listen"},
-		{"a transport under TCP headers", head + "transport = \"faketcp\"\n", "udp, tcp or auto"},
+		{"a transport under TCP headers", head + "transport = \"faketcp\"\n", "system's: udp"},
 		{"rules by application", head + "[apps]\nenabled = true\ndirect = [\"a.exe\"]\n", "[apps]"},
 		{"an address rule for an application's group", head + "[route]\nrules = [\"cidr,8.8.8.0/24,smart\"]\n", "direct or names a lane"},
 		{"a split that is neither", head + "[route]\nsplit = \"both\"\n", "route.split"},
@@ -609,7 +609,7 @@ china-direct = false
 
 [names]
 auto = false
-`, node.URI()))
+`, subscribe.URI(node)))
 	if _, want := relay.CarriedSizes(0); r.settings.MTU != want {
 		t.Fatalf("the adapter's MTU: %d, want %d, what a carried session takes in one datagram", r.settings.MTU, want)
 	}
@@ -839,4 +839,14 @@ func TestTheResolverAskedForTheListsHosts(t *testing.T) {
 			t.Errorf("with dns %v and probes %v: %s, want %s", c.dns, c.probe, got, c.want)
 		}
 	}
+}
+
+func waitUntil(t *testing.T, what string, d time.Duration, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		if ok() {
+			return
+		}
+	}
+	t.Fatalf("%s did not happen in %v", what, d)
 }

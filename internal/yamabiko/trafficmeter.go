@@ -106,17 +106,19 @@ type meterDialer struct {
 	m      *traffic.Meter
 }
 
-func (d *meterDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	return d.DialFlow(ctx, network, "", addr)
+func flowSource(ctx context.Context) string {
+	if src := netstack.Source(ctx); src.IsValid() {
+		return src.String()
+	}
+	return ""
 }
 
-// DialFlow is DialContext for a flow whose application-side socket is known.
-func (d *meterDialer) DialFlow(ctx context.Context, network, local, addr string) (net.Conn, error) {
+func (d *meterDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
 	c, err := d.dialer.DialContext(ctx, network, addr)
 	if err != nil {
 		return nil, err
 	}
-	proto, l, r := flowProto(network, local, addr)
+	proto, l, r := flowProto(network, flowSource(ctx), addr)
 	return &meterConn{Conn: c, m: d.m, host: hostOnly(addr), route: traffic.RouteDirect, proto: proto, local: l, remote: r, sni: true}, nil
 }
 

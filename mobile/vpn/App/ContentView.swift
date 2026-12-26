@@ -25,6 +25,10 @@ struct ContentView: View {
 
         if model.connected {
           Section("Exit") {
+            if model.silent {
+              Text("The tunnel does not answer the application: nothing of it can be shown here.")
+                .font(.footnote).foregroundStyle(.red)
+            }
             if model.exits.count > 1 {
               Picker("In use", selection: Binding(get: { model.active }, set: { move(to: $0) })) {
                 ForEach(model.exits, id: \.self) { Text($0).tag($0) }
@@ -127,7 +131,7 @@ struct ContentView: View {
 
   private var statusText: LocalizedStringKey {
     switch model.status {
-    case .connected: return "On"
+    case .connected: return model.waiting ? "Reaching the exit …" : "On"
     case .connecting: return "Reaching the exit …"
     case .reasserting: return "Coming back …"
     case .disconnecting: return "Stopping …"
