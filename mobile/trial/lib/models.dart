@@ -680,13 +680,88 @@ class TrafficSnapshot {
 /// or `keyword,gift,block`. The verdict is direct, proxy, block, or the name
 /// of a lane from [lanes].
 class NameRule {
-  String kind; // suffix | domain | keyword
+  String kind;
   String value;
   String verdict;
 
   NameRule(this.kind, this.value, this.verdict);
 
-  static const kinds = ['suffix', 'domain', 'keyword'];
+  static const kinds = [
+    'suffix',
+    'domain',
+    'keyword',
+    'cidr',
+    'regex',
+    'ip-regex',
+  ];
+  static const labels = [
+    '域名及子域名',
+    '精确域名',
+    '关键词',
+    'IPv4 / CIDR',
+    '域名正则',
+    'IPv4 正则',
+  ];
+  static bool isPattern(String kind) => kind == 'regex' || kind == 'ip-regex';
+  static bool directOnly(String kind) => kind == 'cidr' || kind == 'ip-regex';
+
+  /// Auto mode matches a single name or address. Wildcards are explicit.
+  static NameRule manual(String kind, String input, String verdict) {
+    var value = input.trim();
+    if (value.isEmpty || value.contains(RegExp(r'[\r\n]'))) {
+      throw const FormatException('请输入单行规则');
+    }
+    if (kind == 'auto') {
+      kind = RegExp(r'^[0-9.]+$').hasMatch(value) || value.contains('/')
+          ? 'cidr'
+          : value.startsWith('*.')
+          ? 'suffix'
+          : 'domain';
+    }
+    if (!kinds.contains(kind) || directOnly(kind) && verdict != 'direct') {
+      throw const FormatException('IPv4 规则仅支持直连');
+    }
+    if (isPattern(kind)) {
+      if (utf8.encode(value).length > 1024)
+        throw const FormatException('正则最多 1024 字节');
+      return NameRule(kind, value, verdict);
+    }
+    if (kind == 'cidr') {
+      final parts = value.split('/');
+      final ip = InternetAddress.tryParse(parts.first);
+      final bits = parts.length == 1 ? 32 : int.tryParse(parts.last);
+      if (parts.length > 2 ||
+          ip == null ||
+          ip.rawAddress.length != 4 ||
+          ip.address != parts.first ||
+          bits == null ||
+          bits < 0 ||
+          bits > 32 ||
+          (parts.length == 2 && parts.last != '$bits')) {
+        throw const FormatException('请输入 IPv4 或网段，如 192.0.2.1 或 192.0.2.0/24');
+      }
+      final bytes = ip.rawAddress.toList();
+      for (var i = 0; i < 4; i++) {
+        bytes[i] &= (0xff << (8 - (bits - 8 * i).clamp(0, 8))) & 0xff;
+      }
+      value = '${bytes.join('.')}/$bits';
+    } else if (kind == 'keyword') {
+      if (RegExp(r'[,\s]').hasMatch(value))
+        throw const FormatException('关键词中请勿使用空格或逗号');
+    } else {
+      value = value.toLowerCase().replaceFirst(RegExp(r'\.$'), '');
+      if (kind == 'suffix') value = value.replaceFirst(RegExp(r'^\*\.'), '');
+      if (value.length > 253 ||
+          RegExp(r'^[0-9.]+$').hasMatch(value) ||
+          !value
+              .split('.')
+              .every((l) => RegExp(r'^[a-z0-9_-]{1,63}$').hasMatch(l))) {
+        throw const FormatException('请输入域名，不含协议、路径或端口；IP 请选 IPv4');
+      }
+    }
+    return NameRule(kind, value, verdict);
+  }
+
   static const listKind = 'list';
   static const verdicts = ['direct', 'proxy', 'block'];
   static const _aliases = {
@@ -702,15 +777,28 @@ class NameRule {
   /// than one name: its value is the file's path.
   bool get isList => kind == listKind;
 
-  /// A route.rules line as a rule about names; null for an address rule.
+  /// Split at the outer commas to preserve counted repetitions in regexes.
   static NameRule? parse(String line) {
-    final p = line.split(',');
-    if (p.length != 3) return null;
+    final first = line.indexOf(','), last = line.lastIndexOf(',');
+    if (first < 1 || last <= first) return null;
+    final p = [
+      line.substring(0, first),
+      line.substring(first + 1, last),
+      line.substring(last + 1),
+    ];
     var kind = p[0].trim().toLowerCase();
     kind = _aliases[kind] ?? kind;
     if (!kinds.contains(kind) && kind != listKind) return null;
     var verdict = p[2].trim().toLowerCase();
     verdict = _aliases[verdict] ?? verdict;
+    if (!isPattern(kind) && p[1].contains(',')) return null;
+    if (isPattern(kind) || kind == 'cidr') {
+      try {
+        return manual(kind, p[1], verdict);
+      } on FormatException {
+        return null;
+      }
+    }
     return NameRule(kind, p[1].trim(), verdict);
   }
 
@@ -730,8 +818,39 @@ class NameRule {
         verdict.isEmpty) {
       return null;
     }
+    if (isPattern(kind) || kind == 'cidr')
+      return parse('$kind,$value,$verdict');
     return NameRule(kind, value, verdict);
   }
+}
+
+/// Only show destinations that actually used the tunnel. Prefer domestic
+/// matches, but keep IP-only and unclassified destinations selectable.
+List<TrafficHost> candidatesOf(TrafficSnapshot t) {
+  final rows = t.hosts.where((h) {
+    if (h.total <= h.directTotal) return false;
+    try {
+      NameRule.manual('auto', h.host, 'direct');
+      return true;
+    } on FormatException {
+      return false;
+    }
+  }).toList();
+  rows.sort((a, b) {
+    if (a.cn != b.cn) return a.cn ? -1 : 1;
+    return (b.total - b.directTotal).compareTo(a.total - a.directTotal);
+  });
+  return rows;
+}
+
+bool hasDirectRule(List<NameRule> rules, String host) {
+  final target = NameRule.manual('auto', host, 'direct');
+  return rules.any(
+    (r) =>
+        r.kind == target.kind &&
+        r.value.toLowerCase() == target.value &&
+        r.verdict == 'direct',
+  );
 }
 
 /// One list of the rules pack the app keeps on the phone: the file under

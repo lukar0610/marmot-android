@@ -13,7 +13,9 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"sync/atomic"
 )
 
 // Verdict is what a rule says of a name.
@@ -61,20 +63,23 @@ type Rule struct {
 	Lane string
 }
 
-// Rules decides names. The most specific rule wins, whatever order they were
-// written in: a rule for the name itself, then the rule for the longest suffix
+// Rules decides names. Exact names win, then the first explicit regular
+// expression, then the rule for the longest suffix
 // of it, then the first keyword it contains. Between a rule written out and an
 // entry of a list for the same name, the rule written out wins.
 type Rules struct {
-	lanes    map[string]bool // the lanes a rule may name
-	exact    map[string]*Rule
-	suffix   map[string]*Rule // those written out; the lists' are in listed
-	keywords []keywordRule
-	listed   listed
-	count    int
-	direct   int       // how many of them say direct
-	sum      hash.Hash // of every rule added and every list entry read, in order
-	lists    []ListUse
+	lanes     map[string]bool // the lanes a rule may name
+	exact     map[string]*Rule
+	suffix    map[string]*Rule // those written out; the lists' are in listed
+	keywords  []keywordRule
+	patterns  []patternRule
+	addresses []patternRule
+	addrCache *[256]atomic.Pointer[addressMatch]
+	listed    listed
+	count     int
+	direct    int       // how many of them say direct
+	sum       hash.Hash // of every rule added and every list entry read, in order
+	lists     []ListUse
 	// The lists' IPv4 networks, each with its list, by how many bits long they
 	// are and by their address: the narrowest that holds an address is found by
 	// asking for each length in turn.
@@ -92,6 +97,16 @@ type ListUse struct {
 
 // Lists are the lists the rules named, in the order of their rules.
 func (r *Rules) Lists() []ListUse { return r.lists }
+
+type patternRule struct {
+	re   *regexp.Regexp
+	rule *Rule
+}
+
+type addressMatch struct {
+	addr netip.Addr
+	rule *Rule
+}
 
 type keywordRule struct {
 	word string
@@ -182,7 +197,7 @@ func validName(s string) bool {
 // rule about names (as against one about addresses).
 func IsNameRule(kind string) bool {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
-	case "domain", "full", "suffix", "domain-suffix", "keyword", "domain-keyword", "list":
+	case "domain", "full", "suffix", "domain-suffix", "keyword", "domain-keyword", "list", "regex", "ip-regex":
 		return true
 	}
 	return false
@@ -205,6 +220,12 @@ func (r *Rules) Add(line, dir string) error {
 		return fmt.Errorf("rule %q must be kind,value,verdict", line)
 	}
 	kind := strings.ToLower(strings.TrimSpace(parts[0]))
+	// RE2 quantifiers such as {1,3} contain commas. Only the first and
+	// last commas delimit the pattern; leave other kinds strict.
+	if kind == "regex" || kind == "ip-regex" {
+		parts[1] = line[strings.IndexByte(line, ',')+1 : strings.LastIndexByte(line, ',')]
+		parts[2] = line[strings.LastIndexByte(line, ',')+1:]
+	}
 	value := strings.TrimSpace(parts[1])
 	verdict, lane, err := r.way(parts[2])
 	if err != nil {
@@ -217,6 +238,26 @@ func (r *Rules) Add(line, dir string) error {
 	text := kind + "," + value + "," + says
 	fmt.Fprintf(r.sum, "%s\n", text)
 	switch kind {
+	case "regex", "ip-regex":
+		if value == "" || len(value) > 1024 || strings.ContainsAny(value, "\r\n") {
+			return errors.New("a regular expression must be one line, 1 to 1024 bytes")
+		}
+		if kind == "ip-regex" && verdict != Direct {
+			return errors.New("ip-regex requires direct")
+		}
+		re, err := regexp.Compile("(?i)" + value)
+		if err != nil {
+			return err
+		}
+		entry := patternRule{re, &Rule{verdict, text, lane}}
+		if kind == "ip-regex" {
+			r.addresses = append(r.addresses, entry)
+			r.addrCache = new([256]atomic.Pointer[addressMatch])
+			r.count++
+		} else {
+			r.patterns = append(r.patterns, entry)
+			r.counted(nil, entry.rule)
+		}
 	case "domain", "full":
 		name := cleanName(value)
 		if !validName(name) {
@@ -311,14 +352,41 @@ func (r *Rules) Net(addr netip.Addr) (*Rule, int) {
 		return nil, 0
 	}
 	key := netKey(addr)
+	// Called for every packet. Cache both hits and misses in a small fixed
+	// table scoped to this immutable rules snapshot. Never override a block.
+	var ipRule *Rule
+	if r.addrCache != nil {
+		slot := &r.addrCache[byte((key*2654435761)>>24)]
+		if hit := slot.Load(); hit != nil && hit.addr == addr {
+			ipRule = hit.rule
+		} else {
+			ipRule = matchPattern(r.addresses, addr.String())
+			slot.Store(&addressMatch{addr, ipRule})
+		}
+	}
 	for bits := 32; bits >= 0; bits-- {
 		if m := r.nets[bits]; m != nil {
 			if of, ok := m[key&^(1<<(32-bits)-1)]; ok {
+				if ipRule != nil && r.lists[of].Rule.Verdict != Block {
+					return ipRule, 32
+				}
 				return &r.lists[of].Rule, bits
 			}
 		}
 	}
+	if ipRule != nil {
+		return ipRule, 32
+	}
 	return nil, 0
+}
+
+func matchPattern(patterns []patternRule, s string) *Rule {
+	for _, p := range patterns {
+		if p.re.MatchString(s) {
+			return p.rule
+		}
+	}
+	return nil
 }
 
 // Networks are the lists' networks by where a route has to send them for
@@ -444,6 +512,9 @@ func (r *Rules) Match(name string) (Verdict, *Rule) {
 	}
 	name = strings.Trim(strings.ToLower(name), ".")
 	if rule := r.exact[name]; rule != nil {
+		return rule.Verdict, rule
+	}
+	if rule := matchPattern(r.patterns, name); rule != nil {
 		return rule.Verdict, rule
 	}
 	for rest := name; rest != ""; {

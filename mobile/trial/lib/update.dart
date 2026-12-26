@@ -12,6 +12,7 @@
 //
 // Fall back to the manifest if GitHub's API is rate limited.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -175,12 +176,12 @@ Future<UpdateInfo?> fetchUpdateInfo() async {
   final gh = await _get(Uri.parse(kUpdateReleaseUrl));
   if (gh != null) {
     final info = parseGithubRelease(gh);
-    if (info != null) return info;
+    if (info != null && _usable(info)) return info;
   }
   final text = await _get(Uri.parse(kUpdateManifestUrl));
   if (text != null) {
     final info = parseManifest(text);
-    if (info != null) return info;
+    if (info != null && _usable(info)) return info;
   }
   return null;
 }
@@ -190,74 +191,155 @@ Future<String> _sha256Of(File f) async {
   return d.toString();
 }
 
-/// Downloads [info]'s package for [abi] into the app's cache, checking its
-/// size (when the server says one) and SHA-256; returns the file's path. A
-/// package already there and intact is reused.
-Future<String> downloadUpdatePackage(
-  UpdateInfo info,
-  String abi, {
-  required void Function(int got, int total) onProgress,
-}) async {
-  final asset = info.forAbi(abi);
-  if (asset == null) {
-    throw StateError('没有适配本机 ($abi) 的安装包');
-  }
-  final cache = await YamabikoCore.cacheDir();
-  if (cache.isEmpty) throw StateError('拿不到应用的缓存目录');
-  final dir = Directory('$cache/updates');
-  if (!await dir.exists()) await dir.create(recursive: true);
-  final file = File('${dir.path}/yamabiko-android-$abi-${info.version}.apk');
+// A mirror is only a byte transport. Never use its version, digest or URL
+// to decide what should be installed.
+bool _usable(UpdateInfo info) => info.apks.entries.every(
+  (e) => _officialAsset(info.version, e.key, e.value),
+);
 
-  if (await file.exists()) {
-    final ok = asset.sha256.isEmpty || await _sha256Of(file) == asset.sha256;
-    if (ok) {
-      onProgress(asset.size, asset.size);
-      return file.path;
-    }
-    await file.delete();
-  }
+bool _officialAsset(String version, String abi, UpdateAsset a) =>
+    RegExp(r'^\d+\.\d+\.\d+$').hasMatch(version) &&
+    const ['arm64-v8a', 'armeabi-v7a', 'x86_64'].contains(abi) &&
+    a.url ==
+        'https://github.com/$_repository/releases/download/v$version/'
+            'yamabiko-android-$abi-$version.apk' &&
+    a.size > 0 &&
+    a.size <= 256 * 1024 * 1024 &&
+    RegExp(r'^[a-fA-F0-9]{64}$').hasMatch(a.sha256);
 
-  final part = File('${file.path}.part');
-  final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
+typedef UpdateProgress = void Function(int got, int total);
+typedef UpdateTransfer = Future<void> Function(
+  Uri url,
+  File part,
+  int size,
+  UpdateProgress report,
+);
+
+Future<void> _httpDownload(
+  Uri url,
+  File part,
+  int size,
+  UpdateProgress report,
+) async {
+  const idle = Duration(seconds: 12);
+  final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+  // A trickle should not keep a broken route alive indefinitely either.
+  final limit = Timer(
+    const Duration(minutes: 10),
+    () => client.close(force: true),
+  );
   try {
-    final req = await client.getUrl(Uri.parse(asset.url));
+    final req = await client.getUrl(url).timeout(idle);
     req.headers.set('User-Agent', 'Yamabiko-Android/$kAppVersion');
-    final res = await req.close();
-    if (res.statusCode != 200) {
-      throw StateError('下载失败：HTTP ${res.statusCode}');
+    req.headers.set('Accept-Encoding', 'identity');
+    final res = await req.close().timeout(idle);
+    if (res.statusCode != 200 ||
+        res.headers.contentType?.mimeType == 'text/html' ||
+        (res.contentLength >= 0 && res.contentLength != size)) {
+      throw StateError('无效下载响应：HTTP ${res.statusCode}');
     }
-    final total = res.contentLength > 0 ? res.contentLength : asset.size;
     var got = 0;
     final sink = part.openWrite();
     try {
-      await for (final chunk in res) {
-        sink.add(chunk);
-        got += chunk.length;
-        onProgress(got, total);
-      }
+      await sink.addStream(
+        res.timeout(idle).map((chunk) {
+          got += chunk.length;
+          if (got > size) throw StateError('安装包超出预期大小');
+          report(got, size);
+          return chunk;
+        }),
+      );
     } finally {
-      await sink.flush();
       await sink.close();
     }
-    if (asset.size > 0 && got != asset.size) {
-      await part.delete();
-      throw StateError('下载不完整：$got / ${asset.size} 字节');
-    }
-    if (asset.sha256.isNotEmpty) {
-      final digest = await _sha256Of(part);
-      if (digest != asset.sha256) {
-        await part.delete();
-        throw StateError('安装包校验不符，请重试');
-      }
-    }
-    await part.rename(file.path);
-    return file.path;
-  } catch (e) {
-    try {
-      if (await part.exists()) await part.delete();
-    } catch (_) {}
-    rethrow;
   } finally {
+    limit.cancel();
     client.close(force: true);
   }
+}
+
+Future<void> _vpnDownload(
+  Uri url,
+  File part,
+  int size,
+  UpdateProgress report,
+) async {
+  // Go writes the file directly, with its own idle and total timeouts.
+  final poll = Timer.periodic(const Duration(milliseconds: 350), (_) {
+    try {
+      report(part.lengthSync(), size);
+    } on FileSystemException {
+      // The background thread has not created the file yet.
+    }
+  });
+  try {
+    await YamabikoCore.downloadRelease(url.toString(), part.path, size);
+  } finally {
+    poll.cancel();
+  }
+}
+
+/// Retry from byte zero on a different route. The validated cache is the
+/// only file ever handed to the installer; partial downloads are disposable.
+Future<String> downloadUpdatePackage(
+  UpdateInfo info,
+  String abi, {
+  required UpdateProgress onProgress,
+  void Function(String)? onRoute,
+  bool connected = false,
+  bool preferProxy = false,
+  String? cacheDir,
+  UpdateTransfer httpDownload = _httpDownload,
+  UpdateTransfer vpnDownload = _vpnDownload,
+}) async {
+  final asset = info.forAbi(abi);
+  if (asset == null) throw StateError('没有适配本机 ($abi) 的安装包');
+  if (!_officialAsset(info.version, abi, asset)) {
+    throw StateError('更新地址或校验信息无效，请重新检查更新');
+  }
+  final cache = cacheDir ?? await YamabikoCore.cacheDir();
+  if (cache.isEmpty) throw StateError('拿不到应用的缓存目录');
+  final dir = await Directory('$cache/updates').create(recursive: true);
+  final file = File('${dir.path}/yamabiko-android-$abi-${info.version}.apk');
+  final part = File('${file.path}.part');
+  Future<bool> intact(File f) async =>
+      await f.exists() &&
+      await f.length() == asset.size &&
+      await _sha256Of(f) == asset.sha256.toLowerCase();
+  if (await part.exists()) await part.delete();
+  if (await intact(file)) {
+    onProgress(asset.size, asset.size);
+    return file.path;
+  }
+  if (await file.exists()) await file.delete();
+  final url = Uri.parse(asset.url);
+  final mirror = Uri.parse('https://gh-proxy.com/${asset.url}');
+  final routes = [
+    if (preferProxy) ('GH-Proxy', mirror, httpDownload),
+    if (connected) ('VPN 隧道', url, vpnDownload),
+    ('GitHub', url, httpDownload),
+    if (!preferProxy) ('GH-Proxy', mirror, httpDownload),
+  ];
+  final errors = <String>[];
+  for (final (name, source, transfer) in routes) {
+    onRoute?.call(name);
+    onProgress(0, asset.size);
+    try {
+      await transfer(source, part, asset.size, onProgress);
+      if (!await intact(part)) {
+        errors.add('$name 文件大小或 SHA-256 不符');
+        continue;
+      }
+      await part.rename(file.path);
+      onProgress(asset.size, asset.size);
+      return file.path;
+    } on FileSystemException {
+      throw StateError('无法写入更新缓存，请检查存储空间');
+    } catch (e) {
+      errors.add('$name ${e is TimeoutException ? '超时' : '下载失败'}');
+    } finally {
+      if (await part.exists()) await part.delete();
+    }
+  }
+  throw StateError('${errors.join('；')}。请切换网络或节点后重试');
 }

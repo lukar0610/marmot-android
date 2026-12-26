@@ -207,6 +207,9 @@ class _ComposeShellState extends State<ComposeShell> {
     'rule' => rules.read(s, route),
     'update' => {
       'phase': s.updatePhase,
+      'progress': s.updateTotal == 0
+          ? 0.0
+          : (s.updateGot / s.updateTotal).clamp(0.0, 1.0),
       'notes': s.updateAvailable?.notes ?? '',
       'updateError': s.updateError,
     },
@@ -414,7 +417,7 @@ class _ComposeShellState extends State<ComposeShell> {
         if (route != 'update' || s.updatePhase == 'downloading') return;
         if (s.updatePhase != 'ready') {
           try {
-            await s.downloadUpdate();
+            await s.downloadUpdate(preferProxy: arg == 'proxy');
           } catch (_) {
             // AppState publishes the error and resets the button for a retry.
           }

@@ -37,7 +37,7 @@ class _SplitPageState extends State<SplitPage> {
                 padding: const EdgeInsets.fromLTRB(16, 2, 16, 8),
                 child: SegmentedControl<int>(
                   values: const [0, 1, 2],
-                  labels: const ['域名', '通道', '连接'],
+                  labels: const ['规则', '通道', '连接'],
                   value: _tab,
                   onChanged: (v) => setState(() => _tab = v),
                 ),
@@ -151,117 +151,130 @@ class _NamesViewState extends State<_NamesView> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
-  Future<void> _editRule([int? index]) async {
+  Future<void> _editRule([int? index, bool direct = false]) async {
     final s = AppState.instance;
-    final lanes = s.lanes.keys.toList();
-    final verdicts = <String>[...NameRule.verdicts, ...lanes];
-    var kind = index == null ? 'suffix' : s.nameRules[index].kind;
-    var verdict = index == null ? 'proxy' : s.nameRules[index].verdict;
+    final original = index == null ? null : s.nameRules[index];
+    var kind = original?.kind ?? (direct ? 'auto' : 'suffix');
+    var verdict = original?.verdict ?? (direct ? 'direct' : 'proxy');
+    final verdicts = [...NameRule.verdicts, ...s.lanes.keys];
     if (!verdicts.contains(verdict)) verdict = 'proxy';
-    final valueCtrl = TextEditingController(
-      text: index == null ? '' : s.nameRules[index].value,
-    );
+    var value = original?.value ?? '';
     String? error;
-
-    final ok = await showDialog<bool>(
+    var busy = false;
+    await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setLocal) => AlertDialog(
-          title: Text(index == null ? '添加域名规则' : '编辑域名规则'),
+          scrollable: true,
+          title: Text(
+            direct
+                ? '添加直连'
+                : original == null
+                ? '添加规则'
+                : '编辑规则',
+          ),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              SegmentedControl<String>(
-                values: NameRule.kinds,
-                labels: const ['后缀', '精确', '关键词'],
-                value: kind,
-                onChanged: (v) => setLocal(() => kind = v),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: valueCtrl,
-                autocorrect: false,
-                enableSuggestions: false,
-                decoration: const InputDecoration(
-                  hintText: 'example.com',
-                  border: OutlineInputBorder(),
-                  isDense: true,
-                ),
-              ),
-              const SizedBox(height: 12),
               DropdownButtonFormField<String>(
-                initialValue: verdict,
+                initialValue: kind,
                 isExpanded: true,
-                decoration: const InputDecoration(
-                  border: OutlineInputBorder(),
-                  isDense: true,
-                  labelText: '走向',
-                ),
+                decoration: const InputDecoration(labelText: '匹配方式'),
                 items: [
-                  for (final v in verdicts)
+                  if (direct)
+                    const DropdownMenuItem(
+                      value: 'auto',
+                      child: Text('自动：域名 / IPv4 / 网段'),
+                    ),
+                  for (var i = 0; i < NameRule.kinds.length; i++)
                     DropdownMenuItem(
-                      value: v,
-                      child: Text(
-                        NameRule.verdicts.contains(v)
-                            ? nameVerdictLabel(v)
-                            : '通道 $v',
-                      ),
+                      value: NameRule.kinds[i],
+                      child: Text(NameRule.labels[i]),
                     ),
                 ],
-                onChanged: (v) => setLocal(() => verdict = v ?? verdict),
+                onChanged: (v) => setLocal(() {
+                  kind = v ?? kind;
+                  error = null;
+                  if (NameRule.directOnly(kind)) verdict = 'direct';
+                }),
               ),
-              if (error != null) ...[
-                const SizedBox(height: 8),
-                Text(
-                  error!,
-                  style: const TextStyle(
-                    fontSize: 12,
-                    color: YamabikoColors.red,
-                  ),
+              TextFormField(
+                initialValue: value,
+                autocorrect: false,
+                enableSuggestions: false,
+                onChanged: (v) => value = v,
+                decoration: InputDecoration(
+                  labelText: NameRule.isPattern(kind) ? '正则表达式（RE2）' : '匹配内容',
+                  hintText: switch (kind) {
+                    'regex' => r'^cdn\d+\.example\.com$',
+                    'ip-regex' => r'^192\.0\.2\.',
+                    'cidr' => '192.0.2.1',
+                    'auto' => 'example.com 或 192.0.2.1',
+                    _ => 'example.com',
+                  },
                 ),
-              ],
+              ),
+              if (!direct && !NameRule.directOnly(kind))
+                DropdownButtonFormField<String>(
+                  initialValue: verdict,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: '走向'),
+                  items: [
+                    for (final v in verdicts)
+                      DropdownMenuItem(
+                        value: v,
+                        child: Text(
+                          NameRule.verdicts.contains(v)
+                              ? nameVerdictLabel(v)
+                              : '通道 $v',
+                        ),
+                      ),
+                  ],
+                  onChanged: (v) => setLocal(() => verdict = v ?? verdict),
+                ),
+              const SizedBox(height: 10),
+              Text(
+                NameRule.isPattern(kind)
+                    ? '按正则搜索，精确匹配请加 ^ 和 \$。保存后自动重连。'
+                    : '域名默认精确匹配，*.example.com 包含根域名和子域。已连接时保存会重连。',
+              ),
+              if (error != null)
+                Text(error!, style: const TextStyle(color: YamabikoColors.red)),
             ],
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
+              onPressed: () => Navigator.pop(ctx),
               child: const Text('取消'),
             ),
             TextButton(
-              onPressed: () {
-                final value = valueCtrl.text.trim();
-                String? err;
-                if (value.isEmpty) {
-                  err = '请输入域名或关键词';
-                } else if (value.contains(',') || value.contains(' ')) {
-                  err = '不能包含逗号或空格';
-                }
-                if (err != null) {
-                  setLocal(() => error = err);
-                  return;
-                }
-                Navigator.of(ctx).pop(true);
-              },
+              onPressed: busy
+                  ? null
+                  : () async {
+                      setLocal(() => busy = true);
+                      final issue = await s.saveManualRule(
+                        kind,
+                        value,
+                        verdict,
+                        original: original,
+                      );
+                      if (!ctx.mounted) return;
+                      if (issue == null) {
+                        Navigator.pop(ctx);
+                      } else {
+                        setLocal(() {
+                          error = issue;
+                          busy = false;
+                        });
+                      }
+                    },
               child: const Text('保存'),
             ),
           ],
         ),
       ),
     );
-    if (ok != true) {
-      valueCtrl.dispose();
-      return;
-    }
-    final rule = NameRule(kind, valueCtrl.text.trim(), verdict);
-    valueCtrl.dispose();
-    final list = [...s.nameRules];
-    if (index == null) {
-      list.add(rule);
-    } else {
-      list[index] = rule;
-    }
-    await s.setNameRules(list);
   }
 
   Future<void> _removeRule(int index) async {
@@ -285,6 +298,15 @@ class _NamesViewState extends State<_NamesView> {
         return ListView(
           padding: const EdgeInsets.only(bottom: 28),
           children: [
+            AppCard(
+              child: ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.add_road),
+                title: const Text('添加直连'),
+                subtitle: const Text('域名、IPv4、CIDR 或正则表达式'),
+                onTap: () => _editRule(null, true),
+              ),
+            ),
             if (rep != null)
               AppCard(
                 child: Wrap(
@@ -499,7 +521,7 @@ class _NamesViewState extends State<_NamesView> {
                 children: [
                   Expanded(
                     child: Text(
-                      '域名规则（${manual.length}）',
+                      '手动规则（${manual.length}）',
                       style: TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w600,

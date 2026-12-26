@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 
 import 'app_state.dart';
 import 'theme.dart';
+import 'widgets.dart' show formatBytes;
 
 /// The subtitle of the 检查更新 tile: what the update state is now.
 String updateLine(AppState s) {
@@ -17,7 +18,7 @@ String updateLine(AppState s) {
     final pct = s.updateTotal > 0
         ? (s.updateGot * 100 / s.updateTotal).floor()
         : 0;
-    return '正在下载 ${info?.version ?? ''} · $pct%';
+    return '${s.updateRoute.isEmpty ? '连接中' : s.updateRoute} · $pct% · ${formatBytes(s.updateSpeed)}/s';
   }
   if (s.updatePhase == 'ready' && info != null) {
     return '新版本 ${info.version} 已下载，点击安装';
@@ -111,7 +112,7 @@ Future<void> showUpdateDialog(BuildContext context) async {
                     LinearProgressIndicator(value: pct),
                     const SizedBox(height: 8),
                     Text(
-                      '正在下载 ${_mb(s.updateGot)} / ${_mb(s.updateTotal)}',
+                      '${updateLine(s)}\n${_mb(s.updateGot)} / ${_mb(s.updateTotal)}',
                       style: TextStyle(
                         fontSize: 12,
                         color: YamabikoColors.muted(context),
@@ -132,6 +133,17 @@ Future<void> showUpdateDialog(BuildContext context) async {
               ),
             ),
             actions: [
+              if (phase == '')
+                TextButton(
+                  onPressed: () async {
+                    try {
+                      await s.downloadUpdate(preferProxy: true);
+                    } catch (_) {
+                      // The dialog displays the error from AppState.
+                    }
+                  },
+                  child: const Text('优先 GH-Proxy'),
+                ),
               TextButton(
                 onPressed: () => Navigator.of(ctx).pop(),
                 child: Text(phase == 'downloading' ? '后台下载' : '稍后'),

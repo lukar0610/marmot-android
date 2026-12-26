@@ -11,6 +11,7 @@ import '../app_state.dart';
 import '../models.dart';
 import '../theme.dart';
 import '../widgets.dart';
+import 'split_page.dart';
 
 /// What the chosen span is called: 今日 / 近 7 天 / 近 30 天.
 String trafficSpan(int days) => days == 1
@@ -260,7 +261,7 @@ class _IndexCard extends StatelessWidget {
             _IndexRow(
               icon: Icons.alt_route,
               title: '直连候选',
-              subtitle: '${cand.length} 个国内目的地还在走代理',
+              subtitle: '${cand.length} 个目的地有代理流量',
               onTap: () => push(const TrafficCandidatesPage()),
             ),
             const Divider(height: 1, indent: 16, endIndent: 16),
@@ -482,15 +483,10 @@ class TrafficCandidatesPage extends StatelessWidget {
 
   Future<void> _pinDirect(BuildContext context, String host) async {
     final s = AppState.instance;
-    if (s.nameRules.any((r) => r.value == host && r.verdict == 'direct')) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('已经有直连规则：$host')));
-      return;
-    }
-    await s.setNameRules([...s.nameRules, NameRule('domain', host, 'direct')]);
+    final message = await s.saveManualRule('auto', host, 'direct');
     if (!context.mounted) return;
     ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text('已加直连规则：$host')));
+        .showSnackBar(SnackBar(content: Text(message ?? '已加直连规则：$host')));
   }
 
   @override
@@ -507,7 +503,7 @@ class TrafficCandidatesPage extends StatelessWidget {
             children: [
               AppCard(
                 child: Text(
-                  '正在走代理、但地址在国内段的目的地。点「设为直连」加一条精确匹配的域名规则，隧道会重连应用。',
+                  '列出有代理流量的目的地，国内段优先。仅选择本地可达的域名或 IPv4，保存后会重连。',
                   style: TextStyle(
                     fontSize: 12,
                     height: 1.45,
@@ -515,10 +511,16 @@ class TrafficCandidatesPage extends StatelessWidget {
                   ),
                 ),
               ),
+              TextButton(
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(builder: (_) => const SplitPage()),
+                ),
+                child: const Text('手动添加或管理直连规则'),
+              ),
               if (cand.isEmpty)
                 AppCard(
                   child: Text(
-                    '暂无可推荐 —— 没有走代理的国内段域名，分流规则已经把它们送进直连了。',
+                    '当前时段暂无代理流量记录，可手动添加直连规则。',
                     style: TextStyle(
                       fontSize: 12,
                       height: 1.45,
@@ -536,7 +538,10 @@ class TrafficCandidatesPage extends StatelessWidget {
                           share: t == null || t.total == 0
                               ? 0
                               : h.total / t.total,
-                          pickLabel: '设为直连',
+                          pickLabel:
+                              hasDirectRule(AppState.instance.nameRules, h.host)
+                              ? '已设直连'
+                              : '设为直连',
                           onPick: () => _pinDirect(context, h.host),
                         ),
                     ],
@@ -692,23 +697,6 @@ class TrafficHoursPage extends StatelessWidget {
 }
 
 // ---- shared bits ----
-
-/// The 直连候选 rule: a domestic destination (by address) that still goes
-/// through the tunnel, and is a name (a bare address cannot carry a rule).
-List<TrafficHost> candidatesOf(TrafficSnapshot t) {
-  final cand =
-      t.hosts
-          .where(
-            (h) =>
-                h.cn &&
-                h.total > h.directTotal &&
-                h.total > 0 &&
-                !_isAddress(h.host),
-          )
-          .toList()
-        ..sort((a, b) => b.total.compareTo(a.total));
-  return cand;
-}
 
 class _Legend extends StatelessWidget {
   final Color color;

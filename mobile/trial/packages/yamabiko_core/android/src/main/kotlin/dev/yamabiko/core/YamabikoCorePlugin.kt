@@ -168,6 +168,19 @@ class YamabikoCorePlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Activ
             }
             "chnrouteInfo" -> result.success(mobile.Mobile.chnrouteInfo())
             "updateChnroute" -> background(result) { mobile.Mobile.updateChnroute() }
+            "checkPattern" -> result.success(mobile.Mobile.checkPattern(call.arguments as? String ?: ""))
+            "downloadRelease" -> {
+                val args = call.arguments as? Map<*, *>
+                val url = args?.get("url") as? String ?: ""
+                val size = (args?.get("size") as? Number)?.toLong() ?: 0L
+                val target = File(args?.get("path") as? String ?: "")
+                val cache = appContext?.cacheDir
+                if (cache == null || target.parentFile != File(cache, "updates") || !target.name.endsWith(".apk.part")) {
+                    result.error("path", "Invalid update path", null)
+                } else {
+                    background(result) { mobile.Mobile.downloadRelease(url, target.path, size) }
+                }
+            }
             "abi" -> result.success(Build.SUPPORTED_ABIS.firstOrNull() ?: "")
             "cacheDir" -> result.success(appContext?.cacheDir?.absolutePath ?: "")
             "filesDir" -> result.success(appContext?.filesDir?.absolutePath ?: "")

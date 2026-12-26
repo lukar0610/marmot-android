@@ -106,7 +106,17 @@ class YamabikoCore {
       }) ??
       '';
 
+  static Future<String> checkPattern(String pattern) async =>
+      await _channel.invokeMethod<String>('checkPattern', pattern) ?? '校验失败';
+
   // ---- self-update ----
+
+  static Future<void> downloadRelease(String url, String path, int size) =>
+      _channel.invokeMethod<void>('downloadRelease', {
+        'url': url,
+        'path': path,
+        'size': size,
+      });
 
   /// The device's primary ABI ("arm64-v8a", "armeabi-v7a", "x86_64").
   static Future<String> abi() async =>

@@ -165,24 +165,16 @@ class RuleDetailsBridge {
           if (action == 'rule.delete') {
             if (i < 0) return null;
             rules.removeAt(i);
+            await s.setNameRules(rules);
           } else {
-            final rule = NameRule(args[1], (args[2] as String).trim(), args[3]);
-            if (!NameRule.kinds.contains(rule.kind) ||
-                rule.value.isEmpty ||
-                RegExp(r'[,\s]').hasMatch(rule.value)) {
-              return '请输入不带空格或逗号的域名或关键词';
-            }
-            if (!NameRule.verdicts.contains(rule.verdict) &&
-                !s.lanes.containsKey(rule.verdict)) {
-              return '通道不存在';
-            }
-            if (i < 0) {
-              rules.add(rule);
-            } else {
-              rules[i] = rule;
-            }
+            final error = await s.saveManualRule(
+              args[1],
+              args[2],
+              args[3],
+              original: i < 0 ? null : rules[i],
+            );
+            return error ?? '规则已保存';
           }
-          await s.setNameRules(rules);
         case 'rule.removeLane':
           await s.removeLane(arg as String);
         case 'rule.lane':

@@ -55,6 +55,7 @@ private data class RankRow(
     val bytes: Long,
     val direct: Long,
     val pinned: Boolean,
+    val target: String,
 )
 
 @Composable
@@ -71,7 +72,8 @@ private fun TrafficRanking(route: String, p: Panel, send: Send) {
                     it[1].toString(),
                     (it[2] as Number).toLong(),
                     (it[3] as Number).toLong(),
-                    it.getOrNull(4) == true,
+                    it.getOrNull(5) == true,
+                    it.getOrNull(4)?.toString().orEmpty(),
                 )
             }
         }
@@ -113,11 +115,12 @@ private fun TrafficRanking(route: String, p: Panel, send: Send) {
                 item {
                     Sheet {
                         Text(
-                            "这些国内段域名仍有流量经过代理。点「设为直连」添加精确匹配的域名规则，已连接的隧道会重连。",
+                            "显示有代理流量的目的地，国内段优先。仅选择本地可达的域名或 IPv4，保存后会重连。",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
                 }
+            if (candidates) item { Action("手动添加或管理直连规则") { send("page", "rules") } }
             if (apps && rows.isNotEmpty())
                 item {
                     Text("按系统归属统计各应用的流量，按流量从大到小排列。", style = MaterialTheme.typography.bodySmall)
@@ -128,7 +131,7 @@ private fun TrafficRanking(route: String, p: Panel, send: Send) {
                         Text(
                             when {
                                 rows.isNotEmpty() -> "没有匹配的${noun}。"
-                                candidates -> "暂无可推荐的直连候选，没有走代理的国内段域名。"
+                                candidates -> "当前时段暂无代理流量记录，可手动添加直连规则。"
                                 else -> "所选时段还没有${noun}记录。"
                             }
                         )
@@ -139,7 +142,7 @@ private fun TrafficRanking(route: String, p: Panel, send: Send) {
                     TrafficRankRow(row, total)
                     if (candidates) {
                         Action(if (row.pinned) "已设为直连" else "设为直连", enabled = !row.pinned) {
-                            send("traffic.direct", row.name)
+                            send("traffic.direct", row.target)
                         }
                     }
                 }

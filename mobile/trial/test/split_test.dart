@@ -21,7 +21,8 @@ void main() {
       final r = NameRule.parse('domain-suffix,example.org,reject')!;
       expect(r.kind, 'suffix');
       expect(r.verdict, 'block');
-      expect(NameRule.parse('cidr,1.0.0.0/8,direct'), isNull);
+      expect(NameRule.parse('cidr,1.0.0.0/8,direct')?.value, '1.0.0.0/8');
+      expect(NameRule.parse('cidr,1.0.0.0/8,proxy'), isNull);
       expect(NameRule.parse('nonsense'), isNull);
     });
 

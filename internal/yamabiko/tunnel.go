@@ -72,8 +72,9 @@ type TunnelOptions struct {
 
 // Tunnel is a running tunnel, as RunTunnel's ready is given it.
 type Tunnel struct {
-	ctx     context.Context // ends with the tunnel, and what waits on Control with it
-	control http.Handler
+	ctx          context.Context // ends with the tunnel, and what waits on Control with it
+	control      http.Handler
+	downloadDial dialFunc
 }
 
 // Control asks the control plane as a local program would over HTTP -- GET
@@ -206,13 +207,19 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 	lanes, _ := lanesFromDoc(doc) // validated by prepare
 	addrRules, _ := splitRules(doc.Strs("route.rules"))
 	_, addrRules, _ = splitLaneRules(addrRules, lanes)
+	var explicit []string
 	for _, line := range addrRules {
 		parts := strings.SplitN(line, ",", 3)
 		if len(parts) != 3 || !strings.EqualFold(strings.TrimSpace(parts[2]), "direct") {
 			return fmt.Errorf("route rule %q: where the adapter is the system's an address rule says direct or names a lane", line)
 		}
-		direct = append(direct, strings.TrimSpace(parts[1]))
+		explicit = append(explicit, strings.TrimSpace(parts[1]))
 	}
+	manual, err := names.NewSet(explicit)
+	if err != nil {
+		return err
+	}
+	direct = append(direct, explicit...)
 	directSet, err := names.NewSet(direct)
 	if err != nil {
 		return err
@@ -241,7 +248,7 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 	}
 	go outside.Run(ctx)
 	defer outside.Close()
-	dr := &directRouter{static: directSet, engine: outside, hosts: map[netip.Addr]bool{}}
+	dr := &directRouter{manual: manual, static: directSet, engine: outside, hosts: map[netip.Addr]bool{}}
 	if split == splitSystem {
 		dr.kept = directSet // the system keeps these outside: an address among them cannot be brought in
 	}
@@ -377,6 +384,7 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 	// update can still race cleanup or the next tunnel using the same files.
 	var writers sync.WaitGroup
 	defer func() { stop(); writers.Wait() }()
+	var downloadDial dialFunc
 	if desk != nil && listsBeside != "" {
 		// A program's own sockets do not go by an adapter of the system's, so
 		// the lists are asked for from inside the tunnel: their host's name of
@@ -384,6 +392,7 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 		// them and as packets where it does not.
 		if resolver := insideResolver(dnsOrNone(doc), nc.Probe); resolver.IsValid() {
 			dial := insideDial(inside, sys.own, live, resolver)
+			downloadDial = dial
 			keeper := listKeeper{cfgPath: listsBeside, doc: doc, desk: desk,
 				client: &http.Client{Transport: &http.Transport{DialContext: dial, TLSClientConfig: listsTLS}}}
 			writers.Go(func() { keepLists(ctx, keeper) })
@@ -444,7 +453,7 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 		})
 	}
 	if ready != nil {
-		ready(settings, &Tunnel{ctx: ctx, control: newControl(live, live.names, "", nil, outside, desk, stop, meter, streams.DialContext)})
+		ready(settings, &Tunnel{ctx: ctx, downloadDial: downloadDial, control: newControl(live, live.names, "", nil, outside, desk, stop, meter, streams.DialContext)})
 	}
 
 	select {
@@ -718,6 +727,7 @@ func (d *systemDevice) Close() error { return nil } // the adapter is the system
 // where the system's routes cannot be changed, the address a name is to go by
 // is looked up here for each packet.
 type directRouter struct {
+	manual *names.Set                          // user-entered CIDRs, separate from the country defaults
 	static *names.Set                          // the direct networks
 	kept   *names.Set                          // those the system keeps outside the adapter: their packets do not come here
 	listed func(netip.Addr) (*names.Rule, int) // the rule of a list's network that holds an address; nil without the desk
@@ -757,7 +767,7 @@ func (r *directRouter) outside(addr netip.Addr) bool {
 		// A list's network stands over the direct networks: those are the
 		// wide ones, a country's, and a list's the exception written into them.
 		if rule, _ := r.listed(addr); rule != nil {
-			return rule.Verdict == names.Direct
+			return rule.Verdict == names.Direct || (rule.Verdict != names.Block && r.manual.Contains(addr))
 		}
 	}
 	return r.static.Contains(addr)

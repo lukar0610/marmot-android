@@ -93,7 +93,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('mirrors.aliyun.com'), findsOneWidget);
     expect(find.text('dns.alidns.com'), findsNothing);
-    await tester.tap(find.text('设为直连'));
+    expect(find.text('设为直连'), findsNWidgets(3));
+    await tester.tap(find.text('设为直连').first);
     await tester.pumpAndSettle();
     expect(
       AppState.instance.nameRules.any(

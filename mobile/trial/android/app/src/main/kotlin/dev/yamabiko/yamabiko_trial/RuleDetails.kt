@@ -15,7 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
 private val verdicts = mapOf("direct" to "直连", "proxy" to "隧道", "block" to "拦截")
-private val kinds = mapOf("suffix" to "后缀", "domain" to "精确", "keyword" to "关键词")
+private val kinds = mapOf("suffix" to "后缀", "domain" to "精确", "keyword" to "关键词", "cidr" to "IPv4 / CIDR", "regex" to "域名正则", "ip-regex" to "IPv4 正则")
 
 private fun Panel.rows(key: String) = list(key).filterIsInstance<Map<*, *>>().map(::Panel)
 
@@ -31,7 +31,7 @@ internal fun RuleDetails(route: String, p: Panel, send: Send) {
                 Modifier.fillMaxSize().imePadding(),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Choices(mapOf("names" to "域名", "lanes" to "通道", "flows" to "连接"), tab) {
+                Choices(mapOf("names" to "规则", "lanes" to "通道", "flows" to "连接"), tab) {
                     tab = it
                 }
                 when (tab) {
@@ -134,7 +134,22 @@ private fun Names(p: Panel, send: Send) {
     var recent by rememberSaveable { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Panel?>(null) }
     val manual = p.rows("manualRules")
+    var mode by rememberSaveable { mutableStateOf("auto") }
+    var target by rememberSaveable { mutableStateOf("") }
     Stack {
+        Sheet {
+            Label("添加直连")
+            Choices(mapOf("auto" to "域名 / IP", "regex" to "域名正则", "ip-regex" to "IP 正则"),mode){mode=it}
+            Field(if(mode=="auto") "输入域名、IPv4 或网段" else "正则表达式（RE2）",target){target=it}
+            Note(when(mode){
+                "regex" -> "例如 ^cdn[0-9]+\\.example\\.com$"
+                "ip-regex" -> "例如 ^192\\.0\\.2\\."
+                else -> "域名默认精确匹配。*.example.com 包含根域名和子域；网段示例：192.0.2.0/24。"
+            })
+            Action(if(p.connected) "保存直连并重连" else "保存直连",enabled=target.isNotBlank()){
+                send("rule.save", listOf(-1,mode,target,"direct"))
+            }
+        }
         Sheet {
             if (p.text("ruleStats").isNotEmpty()) Note(p.text("ruleStats"))
             Field("输入域名，如 chatgpt.com", query) { query = it }
@@ -162,7 +177,7 @@ private fun Names(p: Panel, send: Send) {
             Note("国内网段 · ${p.text("ruleBook")}")
         }
         Sheet {
-            Label("域名规则（${manual.size}）")
+            Label("手动规则（${manual.size}）")
             if (manual.isEmpty()) Note("未命中规则包时由探测决定（国内直连 / 国外走隧道）。添加规则可固定域名走向。")
             manual.forEach { rule ->
                 val v = rule.text("verdict")
@@ -203,9 +218,9 @@ private fun Names(p: Panel, send: Send) {
         var verdict by remember {
             mutableStateOf(rule.text("verdict").takeIf { it in options } ?: "proxy")
         }
-        val valid = value.isNotBlank() && value.trim().none { it == ',' || it.isWhitespace() }
+        val valid = value.isNotBlank()
         Editor(
-            if (id < 0) "添加域名规则" else "编辑域名规则",
+            if (id < 0) "添加规则" else "编辑规则",
             { editing = null },
             {
                 send("rule.save", listOf(id, kind, value, verdict))
@@ -213,10 +228,13 @@ private fun Names(p: Panel, send: Send) {
             },
             valid,
         ) {
-            Choices(kinds, kind) { kind = it }
-            Field("域名或关键词", value) { value = it }
-            if (!valid && value.isNotBlank()) Note("请去除逗号和空格")
-            Pick("走向", options, verdict) { verdict = it }
+            Pick("匹配方式", kinds, kind) {
+                kind = it
+                if(kind == "cidr" || kind == "ip-regex") verdict="direct"
+            }
+            Field(kinds[kind].orEmpty(), value) { value = it }
+            if(kind == "cidr" || kind == "ip-regex") Note("IPv4 规则仅支持直连")
+            else Pick("走向", options, verdict) { verdict = it }
         }
     }
 }

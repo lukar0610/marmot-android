@@ -1,6 +1,6 @@
 import 'app_state.dart';
 import 'models.dart';
-import 'pages/traffic_page.dart' show candidatesOf, trafficSpan;
+import 'pages/traffic_page.dart' show trafficSpan;
 import 'widgets.dart' show formatBytes;
 
 class TrafficDetailsBridge {
@@ -8,14 +8,14 @@ class TrafficDetailsBridge {
 
   // The core already ranks and caps these lists. Send only the active one;
   // title, subtitle, bytes, direct bytes, and (for candidates) rule state.
-  List<Object> _host(TrafficHost h, Set<String>? direct) {
+  List<Object> _host(TrafficHost h, List<NameRule>? direct) {
     final swap = h.label.isNotEmpty && _address.hasMatch(h.host);
     return [
       swap ? h.label : h.host,
       swap ? h.host : h.label,
       h.total,
       h.directTotal,
-      if (direct != null) direct.contains(h.host),
+      if (direct != null) ...[h.host, hasDirectRule(direct, h.host)],
     ];
   }
 
@@ -28,12 +28,7 @@ class TrafficDetailsBridge {
       case 'candidates':
       case 'trafficApps':
         final candidates = route == 'candidates';
-        final direct = candidates
-            ? {
-                for (final r in s.nameRules)
-                  if (r.verdict == 'direct') r.value,
-              }
-            : null;
+        final direct = candidates ? s.nameRules : null;
         return {
           'trafficBytes': t.total,
           'trafficRanks': [
@@ -77,9 +72,6 @@ class TrafficDetailsBridge {
   Future<String?> handle(AppState s, String action, dynamic arg) async {
     if (action != 'traffic.direct' || arg is! String) return null;
     final host = arg;
-    if (s.nameRules.any((r) => r.value == host && r.verdict == 'direct')) {
-      return '已经有直连规则：$host';
-    }
     // Rows may have changed since the last render. Never apply by rank.
     final t = s.traffic;
     if (t == null ||
@@ -88,7 +80,6 @@ class TrafficDetailsBridge {
         !candidatesOf(t).any((h) => h.host == host)) {
       return '直连候选已更新，请重新选择';
     }
-    await s.setNameRules([...s.nameRules, NameRule('domain', host, 'direct')]);
-    return '已加直连规则：$host';
+    return await s.saveManualRule('auto', host, 'direct') ?? '已加直连规则：$host';
   }
 }

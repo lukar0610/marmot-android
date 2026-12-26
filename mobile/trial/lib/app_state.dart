@@ -249,6 +249,8 @@ class AppState extends ChangeNotifier {
   UpdateInfo? updateAvailable; // a newer build than this one
   bool updateChecking = false;
   String updatePhase = ''; // '' | 'downloading' | 'ready'
+  String updateRoute = '';
+  int updateSpeed = 0;
   int updateGot = 0;
   int updateTotal = 0;
   String updateError = '';
@@ -649,10 +651,19 @@ class AppState extends ChangeNotifier {
 
   // ------------------------------------------------------------- app update
 
+  bool _sameDownloads(UpdateInfo info) {
+    final current = updateAvailable;
+    return current != null &&
+        current.apks.length == info.apks.length &&
+        info.apks.entries.every(
+          (e) => current.forAbi(e.key)?.sha256 == e.value.sha256,
+        );
+  }
+
   /// Looks for a newer build than this one. Without [manual] the last answer
   /// is kept six hours before the network is asked again.
   Future<void> checkUpdate({bool manual = false}) async {
-    if (updateChecking) return;
+    if (updateChecking || updatePhase == 'downloading') return;
     if (!manual) {
       final sp = await SharedPreferences.getInstance();
       final last = sp.getInt('updateCheckedAt') ?? 0;
@@ -667,6 +678,10 @@ class AppState extends ChangeNotifier {
       if (info == null) {
         updateError = '检查更新失败，请检查网络';
       } else {
+        if (info.version != updateAvailable?.version || !_sameDownloads(info)) {
+          updatePath = '';
+          updatePhase = '';
+        }
         updateAvailable = compareVersions(info.version, kAppVersion) > 0
             ? info
             : null;
@@ -690,26 +705,50 @@ class AppState extends ChangeNotifier {
 
   /// Downloads the newer build's package for this device's ABI into the
   /// app's cache, checking its SHA-256, and leaves the path in [updatePath].
-  Future<String> downloadUpdate() async {
+  Future<String> downloadUpdate({bool preferProxy = false}) async {
     final info = updateAvailable;
     if (info == null) throw StateError('没有可用的更新');
     if (updatePhase == 'downloading') return updatePath;
     updatePhase = 'downloading';
+    updatePath = '';
+    updateRoute = '';
+    updateSpeed = 0;
     updateGot = 0;
     updateTotal = 0;
     updateError = '';
     notifyListeners();
     try {
       final abi = await YamabikoCore.abi();
-      final path = await downloadUpdatePackage(
-        info,
-        abi,
-        onProgress: (got, total) {
-          updateGot = got;
-          updateTotal = total;
-          notifyListeners();
-        },
-      );
+      var previous = 0;
+      final clock = Stopwatch()..start();
+      final ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+        updateSpeed =
+            ((updateGot - previous) * 1000) ~/ (clock.elapsedMilliseconds + 1);
+        previous = updateGot;
+        clock.reset();
+        notifyListeners();
+      });
+      late final String path;
+      try {
+        path = await downloadUpdatePackage(
+          info,
+          abi,
+          connected: isConnected,
+          preferProxy: preferProxy,
+          onRoute: (name) {
+            previous = updateGot = updateSpeed = 0;
+            clock.reset();
+            updateRoute = name;
+            notifyListeners();
+          },
+          onProgress: (got, total) {
+            updateGot = got;
+            updateTotal = total;
+          },
+        );
+      } finally {
+        ticker.cancel();
+      }
       updatePath = path;
       updatePhase = 'ready';
       notifyListeners();
@@ -782,6 +821,50 @@ class AppState extends ChangeNotifier {
   }
 
   // ------------------------------------------------------------- 分流: names
+
+  /// Shared by both rule editors and traffic candidates. Re-read the list
+  /// after validation: an asynchronous pack refresh may have replaced it.
+  Future<String?> saveManualRule(
+    String kind,
+    String input,
+    String verdict, {
+    NameRule? original,
+  }) async {
+    final NameRule rule;
+    try {
+      rule = NameRule.manual(kind, input, verdict);
+    } on FormatException catch (e) {
+      return e.message;
+    }
+    if (NameRule.isPattern(rule.kind)) {
+      try {
+        final err = await YamabikoCore.checkPattern(rule.value);
+        if (err.isNotEmpty) return '正则无效（Go RE2）：$err';
+      } catch (_) {
+        return '正则校验失败，请重试';
+      }
+    }
+    if (!NameRule.verdicts.contains(verdict) && !lanes.containsKey(verdict))
+      return '通道不存在';
+    final rules = [...nameRules];
+    final i = original == null ? -1 : rules.indexOf(original);
+    if (original != null && i < 0) return '规则已变更，请重新选择';
+    for (final r in rules) {
+      if (identical(r, original) || r.kind != rule.kind) continue;
+      final same = NameRule.isPattern(rule.kind)
+          ? r.value == rule.value
+          : r.value.toLowerCase() == rule.value.toLowerCase();
+      if (same)
+        return r.verdict == rule.verdict ? '已存在相同规则' : '已有不同走向的规则，请在手动规则中编辑';
+    }
+    if (i < 0) {
+      rules.add(rule);
+    } else {
+      rules[i] = rule;
+    }
+    await setNameRules(rules);
+    return null;
+  }
 
   /// Replaces the name rules; a running tunnel picks them up on a restart.
   Future<void> setNameRules(List<NameRule> rules) async {

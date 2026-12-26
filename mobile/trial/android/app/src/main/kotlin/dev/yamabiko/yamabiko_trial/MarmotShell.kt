@@ -327,7 +327,7 @@ private fun UpdateDetails(p: Panel, send: Send) {
         Sheet {
             Label(p.text("update"))
             if (p.text("notes").isNotBlank()) Text(p.text("notes"))
-            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (busy) LinearProgressIndicator(progress = { p.factor("progress") }, modifier = Modifier.fillMaxWidth())
             if (p.text("updateError").isNotEmpty())
                 Text(p.text("updateError"), color = MaterialTheme.colorScheme.error)
             Action(
@@ -338,6 +338,10 @@ private fun UpdateDetails(p: Panel, send: Send) {
                 }
             ) {
                 send(if (busy) "back" else "download", null)
+            }
+            if (p.text("phase").isEmpty()) {
+                Action("优先 GH-Proxy") { send("download", "proxy") }
+                Text("下载停滞会自动切换线路，安装前校验 GitHub 官方 SHA-256。", style = MaterialTheme.typography.bodySmall)
             }
         }
     }
