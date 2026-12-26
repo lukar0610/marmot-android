@@ -236,7 +236,6 @@ private fun NodeForm(
     var advanced by remember { mutableStateOf(false) }
     var chrome by remember { mutableStateOf(detail.yes("chrome")) }
     var obfs by remember { mutableStateOf(detail.text("obfs").ifBlank { "quic" }) }
-    var transport by remember { mutableStateOf(detail.text("transport").ifBlank { "auto" }) }
     var paths by remember { mutableIntStateOf(if (editing) detail.int("paths") else 4) }
     var hop by remember {
         mutableStateOf(if (editing || cancelImport != null) detail.text("hop") else "15000-15999")
@@ -253,7 +252,7 @@ private fun NodeForm(
             if (detail.yes("hasKey")) Note("已保存连接密钥，留空保持不变。")
         }
         Sheet {
-            Entry("高级网络选项", if (advanced) "收起" else "展开 · ${transport.uppercase()} · $paths 路并发") {
+            Entry("高级网络选项", if (advanced) "收起" else "展开 · UDP · $paths 路并发") {
                 advanced = !advanced
             }
             if (advanced) {
@@ -267,11 +266,6 @@ private fun NodeForm(
                         obfs = it
                     }
                 }
-                Label("传输策略")
-                Choices(mapOf("auto" to "自动", "udp" to "UDP", "tcp" to "TCP"), transport) {
-                    transport = it
-                }
-                if (transport == "auto") Note("自动模式优先使用 UDP。")
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("多路径并发：$paths 路", Modifier.weight(1f))
                     IconButton(
@@ -290,10 +284,10 @@ private fun NodeForm(
                     }
                 }
                 NodeField("端口跳跃", hop, "如 15000-15999，留空关闭") { hop = it }
-                NodeField(
-                    "TLS 域名（SNI）",
+                if (chrome) NodeField(
+                    "握手域名（SNI）",
                     sni,
-                    "用于 TCP 回落校验",
+                    "Chrome 握手必填",
                     KeyboardType.Uri,
                     error = if (needsSni) "Chrome 握手需要填写域名" else null,
                 ) {
@@ -312,7 +306,6 @@ private fun NodeForm(
                     "password" to password,
                     "chrome" to chrome,
                     "obfs" to obfs,
-                    "transport" to transport,
                     "paths" to paths,
                     "hop" to hop,
                     "sni" to sni,

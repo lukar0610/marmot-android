@@ -9,6 +9,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show Random;
 
 import 'package:flutter/foundation.dart';
 import 'package:crypto/crypto.dart';
@@ -51,6 +52,9 @@ class AppState extends ChangeNotifier {
   // ---- persisted user state ----
   List<NodeConfig> nodes = [];
   int activeIndex = 0;
+  // Keep one address per installation across reconnects, subscription refreshes
+  // and Quick Settings starts. This is not a credential.
+  int _addressSeed = Random.secure().nextInt(1 << 31);
   SplitMode split = SplitMode.rule;
   String themeMode = 'auto'; // auto | light | dark
   String palette = 'nozomi';
@@ -204,9 +208,8 @@ class AppState extends ChangeNotifier {
   // ---- metrics ----
   StatsSnapshot? stats;
 
-  /// The default lane's transport as the core reports it: "udp" or "tcp"
-  /// (the TCP/TLS stream transport = auto falls back to). Empty: unknown.
-  String wireTransport = '';
+  // The system VPN can be up before the first exit answers (312+).
+  bool waitingForExit = false;
   List<PathStat> paths = const []; // multi-path session paths (control /status)
   // The 流量 page's span: 1 (今日) / 7 (近一周) / 30 (近一月). A new span is
   // fetched at once while connected; each span keeps its last ledger, so
@@ -267,6 +270,12 @@ class AppState extends ChangeNotifier {
 
   Future<void> load() async {
     final sp = await SharedPreferences.getInstance();
+    final savedSeed = sp.getInt('tunnelAddressSeed');
+    if (savedSeed == null) {
+      await sp.setInt('tunnelAddressSeed', _addressSeed);
+    } else {
+      _addressSeed = savedSeed;
+    }
     final raw = sp.getString('nodes');
     if (raw != null && raw.isNotEmpty) {
       try {
@@ -384,6 +393,7 @@ class AppState extends ChangeNotifier {
   String _config(NodeConfig node) => buildConfig(
     node,
     split: split,
+    addressSeed: _addressSeed,
     ipLookup: ipLookup,
     batterySaver: batterySaver,
     nameRules: nameRules,
@@ -454,7 +464,13 @@ class AppState extends ChangeNotifier {
     // 端口跳跃: with a range the exit port is drawn at random from it, and a
     // timed-out attempt is tried once more with a fresh port — the path may
     // drop just the port that was tried.
-    final tries = node.hopRange == null ? 1 : 2;
+    final tries =
+        node.hopRange == null ||
+            node.needsNodeSpec ||
+            lanes.isNotEmpty ||
+            batterySaver
+        ? 1
+        : 2;
     try {
       var up = false;
       for (var i = 0; i < tries; i++) {
@@ -540,7 +556,7 @@ class AppState extends ChangeNotifier {
     errorLogs = '';
     listening = '';
     stats = null;
-    wireTransport = '';
+    waitingForExit = false;
     paths = const [];
     lanesLive = const [];
     namesReport = null;
@@ -1112,7 +1128,7 @@ class AppState extends ChangeNotifier {
     if (batterySaver) return;
     // With lanes the config lists the nodes themselves (the exits' spread is
     // not there to switch between), so there is nothing to hop over.
-    if (lanes.isNotEmpty) return;
+    if (lanes.isNotEmpty || node.needsNodeSpec) return;
     _hopNames = hopExitNames(node);
     _hopIndex = 0;
     if (_hopNames.length < 2) return;
@@ -1274,9 +1290,7 @@ class AppState extends ChangeNotifier {
             final m = jsonDecode(body);
             if (m is Map) {
               activeNow = m['active'] as String?;
-              if (m['transport'] is String) {
-                wireTransport = m['transport'] as String;
-              }
+              waitingForExit = m['waiting'] is Map;
               if (m['stats'] is Map) {
                 s = StatsSnapshot.tryDecode(jsonEncode(m['stats']));
               }

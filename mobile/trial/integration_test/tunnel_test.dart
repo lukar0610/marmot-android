@@ -80,7 +80,6 @@ void main() {
             obfs: false,
             fec: false,
             paths: 1,
-            transport: 'udp',
           ).toJson(),
         ]),
       );
@@ -115,6 +114,7 @@ void main() {
         () =>
             AppState.instance.conn == ConnState.connected &&
             find.byIcon(Icons.stop_rounded).evaluate().isNotEmpty &&
+            !AppState.instance.waitingForExit &&
             AppState.instance.stats != null,
         why: 'the tunnel or its first stats sample did not become ready',
         limit: const Duration(seconds: 90),

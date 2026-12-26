@@ -142,6 +142,7 @@ internal fun Dashboard(p: Panel, send: Send, nodes: () -> Unit) {
                 when {
                     p.text("switching").isNotEmpty() -> "正在切换至 ${p.text("switching")}"
                     p.busy -> "正在连接…"
+                    p.connected && p.yes("waitingForExit") -> "等待节点响应…"
                     p.connected -> "已连接  ·  ${p.text("uptime")}"
                     p.text("conn") == "error" -> "连接失败"
                     else -> "未连接"

@@ -4,21 +4,26 @@
 // (password) and the transport options the iOS client's node form exposes.
 
 import 'dart:convert';
+import 'dart:io' show InternetAddress;
 
 /// How destinations are sorted onto the direct path or the tunnel.
 enum SplitMode { rule, global }
 
-String _normTransport(String? v) {
-  switch ((v ?? '').trim().toLowerCase()) {
-    case 'udp':
-      return 'udp';
-    case 'tcp':
-      return 'tcp';
-    case 'auto':
-      return 'auto';
-    default:
-      return 'auto';
-  }
+String _mobileLook(String? value) => switch (value?.toLowerCase()) {
+  'tls' || 'quic' => 'quic',
+  _ => '',
+};
+
+// Like subscribe.Node.Ways, allow IP literals and IP:port pairs only.
+bool _validWay(String value) {
+  if (InternetAddress.tryParse(value) != null) return true;
+  final pair = RegExp(r'^(?:\[([^\]]+)\]|([^:]+)):(\d{1,5})$')
+      .firstMatch(value);
+  if (pair == null) return false;
+  final port = int.parse(pair[3]!);
+  return port > 0 &&
+      port <= 65535 &&
+      InternetAddress.tryParse(pair[1] ?? pair[2]!) != null;
 }
 
 class NodeConfig {
@@ -33,12 +38,17 @@ class NodeConfig {
   final bool obfs; // 伪装协议 on
   final String obfsPrefix; // 'none' (QUIC) | 'tls'
   final int paths; // 多路径并发
-  final String transport; // udp | tcp | auto
+  // The system adapter in 312 supports only UDP. The old tcp and auto
+  // settings are deliberately ignored when restoring saved nodes.
+  String get transport => 'udp';
+  final String also; // Additional server addresses from a 312 share link.
+  final String via; // Relay credential: never render it in the UI.
+  bool get needsNodeSpec => also.isNotEmpty || via.isNotEmpty;
   final String hop; // 端口跳跃, e.g. "15000-15999"
   final int hopInterval; // 端口跳跃 interval in seconds
   final bool fec; // FEC on
-  final String sni; // TLS 域名 (SNI), "" = none
-  final String look; // 握手伪装（Chrome）: '' 关 | 'quic'（UDP 上）| 'tls'（TCP 上）
+  final String sni; // 握手域名 (SNI), "" = none
+  final String look; // 握手伪装（Chrome）: '' 关 | 'quic'（UDP 上）
 
   const NodeConfig({
     required this.name,
@@ -50,7 +60,8 @@ class NodeConfig {
     this.obfs = true,
     this.obfsPrefix = 'none',
     this.paths = 4,
-    this.transport = 'auto',
+    this.also = '',
+    this.via = '',
     this.hop = '',
     this.hopInterval = 30,
     this.fec = true,
@@ -66,7 +77,9 @@ class NodeConfig {
       t.add(obfsPrefix == 'tls' ? 'TLS 伪装' : 'QUIC 伪装');
     }
     if (paths > 1) t.add('$paths 路并发');
-    if (hop.isNotEmpty) t.add('端口跳跃');
+    if (hop.isNotEmpty && !needsNodeSpec) t.add('端口跳跃');
+    if (also.isNotEmpty) t.add('多地址');
+    if (via.isNotEmpty) t.add('中继');
     return t;
   }
 
@@ -89,7 +102,7 @@ class NodeConfig {
     return '${server.substring(0, i)}:$port';
   }
 
-  /// Parses `tsubasa://密钥@主机:端口?obfs=quic&hop=15000-15999&sni=域名#名称`.
+  /// Parses `tsubasa://密钥@主机:端口?obfs=quic&hop=15000-15999#名称`.
   static NodeConfig? fromLink(String raw) {
     final s = raw.trim();
     if (s.isEmpty || !s.toLowerCase().startsWith('tsubasa://')) return null;
@@ -110,13 +123,22 @@ class NodeConfig {
       return null;
     }
     final lookRaw = (q['look'] ?? '').toLowerCase();
-    final look = (lookRaw == 'quic' || lookRaw == 'tls') ? lookRaw : '';
+    final transport = (q['transport'] ?? '').trim().toLowerCase();
+    if (!const {'', 'udp', 'auto', 'tcp'}.contains(transport)) return null;
+    final look = _mobileLook(lookRaw);
+    final sni = (q['sni'] ?? '').trim();
+    if (lookRaw.isNotEmpty && (look.isEmpty || sni.isEmpty)) return null;
+    final also = (q['also'] ?? '').trim();
+    final via = q['via'] ?? '';
+    if (also.isNotEmpty &&
+        (via.isNotEmpty || !also.split(',').every(_validWay)))
+      return null;
     final obfsRaw = (q['obfs'] ?? (look.isEmpty ? 'quic' : 'none'))
         .toLowerCase();
     final host = u.host.contains(':') ? '[${u.host}]' : u.host;
 
     return NodeConfig(
-      name: name.isEmpty ? u.host : name,
+      name: name.isEmpty ? '$host:${u.port}' : name,
       server: '$host:${u.port}',
       password: pw,
       obfs:
@@ -127,12 +149,13 @@ class NodeConfig {
               obfsRaw == '0'),
       obfsPrefix: obfsRaw == 'tls' ? 'tls' : 'none',
       paths: (int.tryParse(q['paths'] ?? '') ?? 4).clamp(1, 8),
-      transport: _normTransport(q['transport']),
+      also: also,
+      via: via,
       hop: (q['hop'] ?? '').trim(),
       fec: (q['fec'] ?? 'true').toLowerCase() != 'false',
-      sni: (q['sni'] ?? '').trim(),
+      sni: look.isEmpty ? '' : sni,
       look: look,
-      tunAddr: (q['tun'] ?? q['tunAddr'] ?? '').trim(),
+      tunAddr: (q['ip'] ?? q['tun'] ?? q['tunAddr'] ?? '').trim(),
     );
   }
 
@@ -149,12 +172,13 @@ class NodeConfig {
     } else {
       q['obfs'] = obfs ? (obfsPrefix == 'tls' ? 'tls' : 'quic') : 'none';
     }
-    if (transport != 'auto') q['transport'] = transport;
+    if (also.isNotEmpty) q['also'] = also;
+    if (via.isNotEmpty) q['via'] = via;
     if (paths != 4) q['paths'] = '$paths';
     if (hop.isNotEmpty) q['hop'] = hop;
-    if (sni.isNotEmpty) q['sni'] = sni;
+    if (look.isNotEmpty && sni.isNotEmpty) q['sni'] = sni;
     if (!fec) q['fec'] = 'false';
-    if (tunAddr.isNotEmpty) q['tun'] = tunAddr;
+    if (tunAddr.isNotEmpty) q['ip'] = tunAddr;
     return Uri(
       scheme: 'tsubasa',
       userInfo: Uri.encodeComponent(password),
@@ -176,6 +200,8 @@ class NodeConfig {
     'obfsPrefix': obfsPrefix,
     'paths': paths,
     'transport': transport,
+    if (also.isNotEmpty) 'also': also,
+    if (via.isNotEmpty) 'via': via,
     'hop': hop,
     'hopInterval': hopInterval,
     'fec': fec,
@@ -193,12 +219,15 @@ class NodeConfig {
     obfs: j['obfs'] as bool? ?? true,
     obfsPrefix: j['obfsPrefix'] as String? ?? 'none',
     paths: (j['paths'] as num?)?.toInt() ?? 4,
-    transport: _normTransport(j['transport'] as String?),
+    also: j['also'] as String? ?? '',
+    via: j['via'] as String? ?? '',
     hop: j['hop'] as String? ?? '',
     hopInterval: (j['hopInterval'] as num?)?.toInt() ?? 30,
     fec: j['fec'] as bool? ?? true,
-    sni: j['sni'] as String? ?? '',
-    look: j['look'] as String? ?? '',
+    sni: _mobileLook(j['look'] as String?).isEmpty
+        ? ''
+        : j['sni'] as String? ?? '',
+    look: _mobileLook(j['look'] as String?),
   );
 
   NodeConfig copyWith({
@@ -211,7 +240,8 @@ class NodeConfig {
     bool? obfs,
     String? obfsPrefix,
     int? paths,
-    String? transport,
+    String? also,
+    String? via,
     String? hop,
     int? hopInterval,
     bool? fec,
@@ -227,7 +257,8 @@ class NodeConfig {
     obfs: obfs ?? this.obfs,
     obfsPrefix: obfsPrefix ?? this.obfsPrefix,
     paths: paths ?? this.paths,
-    transport: transport ?? this.transport,
+    also: also ?? this.also,
+    via: via ?? this.via,
     hop: hop ?? this.hop,
     hopInterval: hopInterval ?? this.hopInterval,
     fec: fec ?? this.fec,
@@ -366,8 +397,7 @@ class StatsSnapshot {
     return ((0.6 * lossPart + 0.4 * rttPart) * 100).clamp(0, 100).round();
   }
 
-  /// e.g. "UDP+BBR": the wire protocol and the stream congestion control.
-  String get transportChannel => 'UDP+BBR';
+  String get transportChannel => 'UDP';
 
   /// The letter grade beside the score: A at 90+, B at 80+, C at 70+,
   /// D at 60+, E below that.

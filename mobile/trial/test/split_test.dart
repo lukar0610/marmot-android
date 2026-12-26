@@ -203,7 +203,6 @@ void main() {
         name: 'JP',
         server: '203.0.113.7:15300',
         password: 'q',
-        transport: 'tcp',
         obfsPrefix: 'tls',
         sni: 'a.example',
       );
@@ -219,9 +218,9 @@ void main() {
       expect(t, isNot(contains('exits =')));
       expect(t, contains('[lanes]\nwork = "JP"'));
       expect(t, contains('tsubasa://'));
-      // the lane's node is in the list with its own transport and TLS name
-      expect(t, contains('transport=tcp'));
-      expect(t, contains('sni=a.example'));
+      // TLS obfuscation is distinct from the retired TCP transport.
+      expect(t, isNot(contains('transport=tcp')));
+      expect(t, isNot(contains('sni=a.example')));
       expect(t, contains('obfs=tls'));
     });
 
@@ -244,8 +243,8 @@ void main() {
       expect(nodes.first.obfs, isTrue);
       expect(nodes.first.obfsPrefix, 'none');
       expect(nodes.last.name, 'Osaka');
-      expect(nodes.last.transport, 'tcp');
-      expect(nodes.last.sni, 'a.b');
+      expect(nodes.last.transport, 'udp');
+      expect(nodes.last.sni, isEmpty);
     });
 
     test('base64-wrapped list', () {

@@ -19,8 +19,8 @@ void main() {
       expect(n.obfsPrefix, 'none');
       expect(n.hop, '15000-15999');
       expect(n.paths, 4);
-      expect(n.sni, 'example.com');
-      expect(n.transport, 'auto');
+      expect(n.sni, isEmpty);
+      expect(n.transport, 'udp');
     });
 
     test('toLink round-trips through fromLink', () {
@@ -29,9 +29,7 @@ void main() {
         server: '198.51.100.10:15300',
         password: 'a@b:c/d?e=1&f#g',
         hop: '15000-15999',
-        sni: 'example.org',
         paths: 6,
-        transport: 'tcp',
         obfsPrefix: 'tls',
       );
       final back = NodeConfig.fromLink(src.toLink());
@@ -44,6 +42,81 @@ void main() {
       expect(back.paths, src.paths);
       expect(back.transport, src.transport);
       expect(back.obfsPrefix, src.obfsPrefix);
+    });
+
+    test('312 restores legacy transports and removes TCP-only SNI', () {
+      for (final tp in ['tcp', 'auto']) {
+        final saved = NodeConfig.fromJson({
+          'transport': tp,
+          'server': 'h:1',
+          'sni': 'old.example',
+        });
+        expect(saved.transport, 'udp');
+        expect(saved.sni, isEmpty);
+        final n = NodeConfig.fromLink(
+          'tsubasa://p@h:1?transport=$tp&look=tls&sni=site.example',
+        )!;
+        expect(n.look, 'quic');
+        expect(n.sni, 'site.example');
+        expect(n.toLink(), isNot(contains('transport=')));
+        expect(
+          buildConfig(n, split: SplitMode.rule),
+          contains('look = "quic"'),
+        );
+      }
+      for (final q in [
+        'transport=faketcp',
+        'transport=faketcp-auto',
+        'transport=unknown',
+        'look=quic',
+        'via=p&also=192.0.2.1',
+        'also=host',
+        'also=192.0.2.1:65536',
+      ]) {
+        expect(NodeConfig.fromLink('tsubasa://pw@h:443?$q'), isNull, reason: q);
+      }
+    });
+
+    test(
+      '312 retains alternate paths or relay across save, edit and share',
+      () {
+        for (final q in [
+          'also=192.0.2.1,[2001:db8::1]:1234',
+          'via=p%2B%40%23',
+        ]) {
+          final n = NodeConfig.fromLink('tsubasa://pw@h:1?$q#Home')!;
+          final saved = NodeConfig.fromJson(n.toJson())
+              .copyWith(name: 'Office');
+          final copy = NodeConfig.fromLink(saved.toLink())!;
+          expect(copy.also, n.also);
+          expect(copy.via, n.via);
+          final cfg = buildConfig(copy, split: SplitMode.global);
+          expect(cfg, contains('nodes = ["tsubasa://'));
+          expect(cfg, contains('active = "Office"'));
+          expect(cfg, isNot(contains('exits = [')));
+        }
+      },
+    );
+
+    test('312 assigns a stable IPv4 host but shares the original network', () {
+      final n = NodeConfig.fromLink('tsubasa://pw@h:1?ip=10.8.0.0%2F24')!;
+      expect(NodeConfig.fromLink(n.toLink())!.tunAddr, '10.8.0.0/24');
+      String addr(NodeConfig node, int seed) => buildConfig(
+        node,
+        split: SplitMode.global,
+        addressSeed: seed,
+      ).split('\n').singleWhere((s) => s.startsWith('tun-addr'));
+      expect(addr(n, 0), 'tun-addr = "10.8.0.64/24"');
+      expect(addr(n, 190), 'tun-addr = "10.8.0.254/24"');
+      expect(addr(n, 191), addr(n, 0));
+      expect(
+        addr(n.copyWith(tunAddr: '10.0.0.0/29'), 2),
+        'tun-addr = "10.0.0.6/29"',
+      );
+      expect(
+        addr(n.copyWith(tunAddr: '10.9.0.9/24,fd09::9/64'), 1),
+        'tun-addr = "10.9.0.9/24"',
+      );
     });
 
     test('rejects malformed input', () {
@@ -101,10 +174,8 @@ void main() {
         obfs: false,
         obfsPrefix: 'tls',
         paths: 2,
-        transport: 'udp',
         hop: '1-2',
         fec: false,
-        sni: 'sni.example',
       );
       final b = NodeConfig.fromJson(n.toJson());
       expect(b.toJson(), n.toJson());
@@ -164,16 +235,10 @@ void main() {
         RegExp(r'exits = \["n~1=198\.51\.100\.10:\d+", ').hasMatch(spread),
         isTrue,
       );
-      // 自动: UDP first, TCP/TLS when UDP does not answer — the core's auto.
-      expect(one, contains('transport = "auto"'));
+      expect(one, contains('transport = "udp"'));
       expect(
         buildConfig(
-          const NodeConfig(
-            name: 'n',
-            server: 'h:15300',
-            password: 'p',
-            transport: 'udp',
-          ),
+          const NodeConfig(name: 'n', server: 'h:15300', password: 'p'),
           split: SplitMode.rule,
         ),
         contains('transport = "udp"'),
@@ -196,7 +261,7 @@ void main() {
       expect(s.maxWire, 1380);
       expect(s.hops, hasLength(1));
       expect(s.hops.first.minRttMs, 30);
-      expect(s.transportChannel, 'UDP+BBR');
+      expect(s.transportChannel, 'UDP');
       expect(s.score, inInclusiveRange(0, 100));
     });
 

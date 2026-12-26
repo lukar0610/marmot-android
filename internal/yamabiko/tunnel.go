@@ -140,7 +140,7 @@ func parseRouteSplit(raw string) (string, error) {
 //
 // The configuration is the command's for the adapter mode, with these limits:
 // no socks-listen, no gateway, no rules by application ([apps], and address
-// rules that say smart or proxy); the transports are udp and tcp; control and
+// rules that say smart or proxy); the transport is udp; control and
 // metrics are not listened on (Tunnel.Control answers instead); and the
 // password comes from the text.
 func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt TunnelOptions, ready func(TunnelSettings, *Tunnel)) error {

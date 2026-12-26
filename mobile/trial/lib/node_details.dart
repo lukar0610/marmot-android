@@ -35,7 +35,6 @@ class NodeDetailsBridge {
               : node.obfsPrefix == 'tls'
               ? 'tls'
               : 'quic',
-          'transport': node.transport,
           'paths': node.paths.clamp(1, 8),
         },
       },
@@ -67,7 +66,7 @@ class NodeDetailsBridge {
           final data = arg as Map;
           final node = NodeConfig.fromLink(data['link'] as String);
           if (node == null || !_validServer(node.server)) {
-            return '无效的 tsubasa:// 链接，请检查主机与端口';
+            return '无效的 tsubasa:// 链接，请检查主机、端口及传输方式（仅支持 UDP）';
           }
           final name = (data['name'] as String).trim();
           await s.addNode(name.isEmpty ? node : node.copyWith(name: name));
@@ -106,7 +105,6 @@ class NodeDetailsBridge {
     final chrome = data['chrome'] as bool;
     final sni = text('sni');
     if (chrome && sni.isEmpty) return 'Chrome 握手需要填写域名（SNI）';
-    final transport = text('transport');
     final obfs = text('obfs');
     final name = text('name');
     final node = original.copyWith(
@@ -117,14 +115,9 @@ class NodeDetailsBridge {
       obfs: !chrome && obfs != 'none',
       obfsPrefix: obfs == 'tls' ? 'tls' : 'none',
       paths: (data['paths'] as int).clamp(1, 8),
-      transport: transport,
       hop: text('hop'),
-      sni: sni,
-      look: !chrome
-          ? ''
-          : transport == 'tcp'
-          ? 'tls'
-          : 'quic',
+      sni: chrome ? sni : '',
+      look: chrome ? 'quic' : '',
     );
     if (node.hop.isNotEmpty && node.hopRange == null) {
       return '端口跳跃范围应为 起始端口-结束端口（如 15000-15999）';

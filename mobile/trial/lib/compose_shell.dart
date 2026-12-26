@@ -68,6 +68,7 @@ class ShellSnapshot {
       ...Design.instance.tokens.toJson(),
       'glass': ShellStyle.liquidGlass,
       'conn': s.conn.name,
+      'waitingForExit': s.waitingForExit,
       'error': s.lastError,
       'switching': s.switchingTo,
       'uptime':
@@ -108,7 +109,7 @@ class ShellSnapshot {
       'channel': stats == null
           ? '等待采样'
           : [
-              s.wireTransport == 'tcp' ? 'TCP/TLS' : stats.transportChannel,
+              stats.transportChannel,
               if (stats.maxWire > 0) 'PMTU ${stats.maxWire} B',
             ].join(' · '),
       'minRtt': stats == null ? '—' : '${stats.minRttMs.round()} ms',

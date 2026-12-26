@@ -29,12 +29,13 @@ void main() {
     final n = a.copyWith(
       name: 'A="quoted"',
       password: 'p"\\\r\n#x',
+      look: 'quic',
       sni: 'x"y',
     );
     final cfg = buildConfig(n, split: SplitMode.rule);
     expect(cfg, contains(r'password = "p\"\\\r\n#x"'));
     expect(cfg, contains(r'exits = ["A＝\"quoted\"=a.test:443"]'));
-    expect(cfg, contains(r'tcp-sni = "x\"y"'));
+    expect(cfg, contains(r'look-name = "x\"y"'));
     final hop = n.copyWith(hop: '1000-1001');
     expect(exitList(hop).map((e) => e.$1), hopExitNames(hop));
   });

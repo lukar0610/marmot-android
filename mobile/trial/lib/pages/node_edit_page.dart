@@ -27,8 +27,7 @@ class _NodeEditPageState extends State<NodeEditPage> {
   late final TextEditingController _tun;
 
   String _obfs = 'quic'; // quic | tls | none
-  String _look = ''; // '' | chrome — 握手伪装 (Chrome QUIC/TLS handshake)
-  String _transport = 'auto'; // auto | udp | tcp
+  String _look = ''; // '' | chrome — 握手伪装 (Chrome QUIC handshake)
   int _paths = 4;
   bool _advOpen = false;
   bool _obscure = true;
@@ -48,7 +47,6 @@ class _NodeEditPageState extends State<NodeEditPage> {
     if (ex != null) {
       _obfs = !ex.obfs ? 'none' : (ex.obfsPrefix == 'tls' ? 'tls' : 'quic');
       _look = ex.look.isNotEmpty ? 'chrome' : '';
-      _transport = ex.transport;
       _paths = ex.paths.clamp(1, 8);
     }
   }
@@ -99,10 +97,9 @@ class _NodeEditPageState extends State<NodeEditPage> {
       obfs: _look.isEmpty && _obfs != 'none',
       obfsPrefix: _obfs == 'tls' ? 'tls' : 'none',
       paths: _paths,
-      transport: _transport,
       hop: hop,
-      sni: sni,
-      look: _look.isEmpty ? '' : (_transport == 'tcp' ? 'tls' : 'quic'),
+      sni: _look.isEmpty ? '' : sni,
+      look: _look.isEmpty ? '' : 'quic',
     );
     if (hop.isNotEmpty && n.hopRange == null) {
       _toast('端口跳跃范围应为 起始端口-结束端口（如 15000-15999）');
@@ -272,16 +269,6 @@ class _NodeEditPageState extends State<NodeEditPage> {
                     ),
                     const Divider(height: 1),
                   ],
-                  _choiceRow(
-                    context,
-                    '传输策略',
-                    _transportLabel,
-                    const ['auto', 'udp', 'tcp'],
-                    const ['自动（UDP 优先）', 'UDP', 'TCP'],
-                    (v) => setState(() => _transport = v),
-                    _transport,
-                  ),
-                  const Divider(height: 1),
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 12),
                     child: Row(
@@ -337,16 +324,18 @@ class _NodeEditPageState extends State<NodeEditPage> {
                     ),
                   ),
                   const Divider(height: 1),
-                  TextField(
-                    controller: _sni,
-                    autocorrect: false,
-                    decoration: const InputDecoration(
-                      labelText: 'TLS 域名 (SNI)',
-                      hintText: '可选，TCP 回落校验',
-                      border: InputBorder.none,
+                  if (_look.isNotEmpty) ...[
+                    TextField(
+                      controller: _sni,
+                      autocorrect: false,
+                      decoration: const InputDecoration(
+                        labelText: '握手域名 (SNI)',
+                        hintText: 'Chrome 握手必填',
+                        border: InputBorder.none,
+                      ),
                     ),
-                  ),
-                  const Divider(height: 1),
+                    const Divider(height: 1),
+                  ],
                   TextField(
                     controller: _tun,
                     autocorrect: false,
@@ -369,10 +358,6 @@ class _NodeEditPageState extends State<NodeEditPage> {
 
   String get _obfsLabel =>
       _obfs == 'quic' ? 'QUIC（推荐）' : (_obfs == 'tls' ? 'TLS' : '关闭');
-
-  String get _transportLabel => _transport == 'auto'
-      ? '自动（UDP 优先）'
-      : (_transport == 'udp' ? 'UDP' : 'TCP');
 
   Widget _stepBtn(IconData icon, VoidCallback onTap) {
     return InkWell(
