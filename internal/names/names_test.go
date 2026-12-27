@@ -405,7 +405,7 @@ func TestRulesRefuseWhatTheyCannotRead(t *testing.T) {
 		"list,cn.txt,smart":            false,
 		"suffix,example.com,proxy":     true,
 		"suffix,exa mple.com,proxy":    false,
-		"cidr,10.0.0.0/8,direct":       false, // not a rule about names
+		"cidr,10.0.0.0/8,direct":       true, // manual IPv4 direct rule
 	} {
 		if err := CheckRule(line); (err == nil) != ok {
 			t.Errorf("CheckRule(%q) = %v", line, err)
@@ -413,6 +413,31 @@ func TestRulesRefuseWhatTheyCannotRead(t *testing.T) {
 	}
 	if v, ok := ParseVerdict(" REJECT "); !ok || v != Block {
 		t.Errorf("reject is another word for block: got %v %v", v, ok)
+	}
+}
+
+func TestManualIPv4CIDRDirectRules(t *testing.T) {
+	r := NewRules()
+	for _, line := range []string{"cidr,192.0.2.7/24,direct", "cidr,198.51.100.9,direct"} {
+		if err := r.Add(line, ""); err != nil {
+			t.Fatalf("Add(%q): %v", line, err)
+		}
+	}
+	for addr, wantBits := range map[string]int{"192.0.2.1": 24, "192.0.2.254": 24, "198.51.100.9": 32} {
+		rule, bits := r.Net(netip.MustParseAddr(addr))
+		if rule == nil || rule.Verdict != Direct || bits != wantBits {
+			t.Errorf("Net(%s) = %+v /%d, want direct /%d", addr, rule, bits, wantBits)
+		}
+	}
+	for _, addr := range []string{"192.0.3.1", "198.51.100.10"} {
+		if rule, _ := r.Net(netip.MustParseAddr(addr)); rule != nil {
+			t.Errorf("Net(%s) unexpectedly matched %+v", addr, rule)
+		}
+	}
+	for _, line := range []string{"cidr,2001:db8::/32,direct", "cidr,192.0.2.0/24,proxy", "cidr,broken,direct"} {
+		if err := NewRules().Add(line, ""); err == nil {
+			t.Errorf("Add(%q) unexpectedly succeeded", line)
+		}
 	}
 }
 
@@ -447,11 +472,19 @@ func TestListFilesInTheFormsTheyComeIn(t *testing.T) {
 			t.Fatalf("a list with the line %q: %v", bad, err)
 		}
 	}
-	// A list of nothing a rule can use is no list; one of networks alone is.
-	for _, none := range []string{"# nothing\n", "IP-CIDR6,2001:db8::/32\nPROCESS-NAME,game.exe\n"} {
+	// Empty lists are valid: an optional pack file may exist before it has
+	// downloaded, and it must not make unrelated manual rules unstartable.
+	for _, none := range []string{"# nothing\n", "payload:\n", "IP-CIDR6,2001:db8::/32\nPROCESS-NAME,game.exe\n"} {
 		write("empty.txt", none)
-		if _, err := ReadList(filepath.Join(dir, "empty.txt")); err == nil {
-			t.Fatalf("a list that names nothing was read: %q", none)
+		if got, err := ReadList(filepath.Join(dir, "empty.txt")); err != nil || len(got.Names)+len(got.Keywords)+len(got.Nets) != 0 {
+			t.Fatalf("an empty list: %+v, %v", got, err)
+		}
+		rules := NewRules()
+		if err := rules.Add("domain,manual.example,direct", ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := rules.Add("list,empty.txt,proxy", dir); err != nil {
+			t.Fatalf("an empty list made manual direct rules fail: %v", err)
 		}
 	}
 	write("nets.txt", "IP-CIDR,10.1.2.3/8\n192.0.2.0/24\n")

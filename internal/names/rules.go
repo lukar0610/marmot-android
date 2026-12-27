@@ -83,7 +83,8 @@ type Rules struct {
 	// The lists' IPv4 networks, each with its list, by how many bits long they
 	// are and by their address: the narrowest that holds an address is found by
 	// asking for each length in turn.
-	nets [33]map[uint32]uint16
+	nets       [33]map[uint32]uint16
+	directNets [33]map[uint32]*Rule
 }
 
 // ListUse is one list a rule named.
@@ -283,6 +284,30 @@ func (r *Rules) Add(line, dir string) error {
 			return fmt.Errorf("rule %q: a keyword is a run of characters without spaces", line)
 		}
 		r.keyword(word, &Rule{verdict, text, lane})
+	case "cidr":
+		if verdict != Direct {
+			return errors.New("cidr requires direct")
+		}
+		prefix, err := netip.ParsePrefix(value)
+		if err != nil {
+			addr, addrErr := netip.ParseAddr(value)
+			if addrErr != nil {
+				return fmt.Errorf("rule %q: %q is not an IPv4 address or network", line, value)
+			}
+			prefix = netip.PrefixFrom(addr, addr.BitLen())
+		}
+		if !prefix.Addr().Is4() {
+			return fmt.Errorf("rule %q: %q is not an IPv4 address or network", line, value)
+		}
+		prefix = prefix.Masked()
+		text = "cidr," + prefix.String() + ",direct"
+		rule := &Rule{Verdict: Direct, Text: text}
+		if r.directNets[prefix.Bits()] == nil {
+			r.directNets[prefix.Bits()] = map[uint32]*Rule{}
+		}
+		key := netKey(prefix.Addr())
+		r.counted(r.directNets[prefix.Bits()][key], rule)
+		r.directNets[prefix.Bits()][key] = rule
 	case "list":
 		use, err := listUse(value, dir)
 		if err != nil {
@@ -368,8 +393,14 @@ func (r *Rules) Net(addr netip.Addr) (*Rule, int) {
 		}
 	}
 	for bits := 32; bits >= 0; bits-- {
+		prefixKey := key &^ (1<<(32-bits) - 1)
+		if m := r.directNets[bits]; m != nil {
+			if rule := m[prefixKey]; rule != nil {
+				return rule, bits
+			}
+		}
 		if m := r.nets[bits]; m != nil {
-			if of, ok := m[key&^(1<<(32-bits)-1)]; ok {
+			if of, ok := m[prefixKey]; ok {
 				if ipRule != nil && r.lists[of].Rule.Verdict != Block {
 					return ipRule, 32
 				}
@@ -402,11 +433,19 @@ func (r *Rules) Networks() (outside, inside []netip.Prefix) {
 	for bits, m := range r.nets {
 		for key, of := range m {
 			p := netip.PrefixFrom(netip.AddrFrom4([4]byte{byte(key >> 24), byte(key >> 16), byte(key >> 8), byte(key)}), bits)
+			if direct := r.directNets[bits]; direct != nil && direct[key] != nil {
+				continue // an explicit direct rule wins at the same prefix
+			}
 			if r.lists[of].Rule.Verdict == Direct {
 				outside = append(outside, p)
 			} else {
 				inside = append(inside, p)
 			}
+		}
+	}
+	for bits, m := range r.directNets {
+		for key := range m {
+			outside = append(outside, netip.PrefixFrom(netip.AddrFrom4([4]byte{byte(key >> 24), byte(key >> 16), byte(key >> 8), byte(key)}), bits))
 		}
 	}
 	return outside, inside
@@ -592,8 +631,9 @@ func ReadList(path string) (List, error) {
 // IPv4 network or address (IP-CIDR, or bare) is kept apart in Nets. A line
 // that is a rule of another kind (IP-CIDR6, PROCESS-NAME, IP-ASN) is passed
 // over and counted. A line that is none of these fails the whole list: one
-// half read would send the names it lost the wrong way without a word. from
-// is said in the errors.
+// half read would send the names it lost the wrong way without a word. Empty
+// lists are valid and match nothing, including a downloaded pack that has not
+// arrived yet. from is said in the errors.
 func ParseList(from string, data []byte) (List, error) {
 	var out List
 	n := 0
@@ -619,9 +659,6 @@ func ParseList(from string, data []byte) (List, error) {
 		if len(out.Names)+len(out.Keywords)+len(out.Nets) > maxListEntries {
 			return List{}, fmt.Errorf("%s holds more than %d entries", from, maxListEntries)
 		}
-	}
-	if len(out.Names)+len(out.Keywords)+len(out.Nets) == 0 {
-		return List{}, fmt.Errorf("%s names no domain and no network", from)
 	}
 	return out, nil
 }
