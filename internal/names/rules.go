@@ -253,7 +253,10 @@ func (r *Rules) Add(line, dir string) error {
 		if kind == "ip-regex" {
 			r.addresses = append(r.addresses, entry)
 			r.addrCache = new([256]atomic.Pointer[addressMatch])
-			r.count++
+			// An IP regex is a direct rule too. Keep the direct-rule count in
+			// sync so the DNS desk's learned-address veto remains enabled when
+			// this is the only direct rule in the configuration.
+			r.counted(nil, entry.rule)
 		} else {
 			r.patterns = append(r.patterns, entry)
 			r.counted(nil, entry.rule)

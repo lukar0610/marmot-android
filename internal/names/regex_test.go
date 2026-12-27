@@ -22,6 +22,9 @@ func TestManualExpressions(t *testing.T) {
 			t.Errorf("%s => %v, want %v", name, v, want)
 		}
 	}
+	if r.direct != 2 {
+		t.Fatalf("direct rule count = %d, want 2", r.direct)
+	}
 	for range 2 {
 		if rule, _ := r.Net(netip.MustParseAddr("203.0.113.5")); rule == nil || rule.Verdict != Direct {
 			t.Fatal("ip match")
