@@ -28,7 +28,7 @@ class _NodesPageState extends State<NodesPage> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final active = TickerMode.of(context);
+    final active = TickerMode.valuesOf(context).enabled;
     if (active && !_seen) {
       _seen = true;
       WidgetsBinding.instance.addPostFrameCallback(

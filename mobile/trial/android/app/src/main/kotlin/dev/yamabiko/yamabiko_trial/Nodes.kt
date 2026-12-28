@@ -25,6 +25,7 @@ import ui.feice.mochi.effect.elastic.mochiPressDeform
 @Composable
 internal fun Nodes(p: Panel, send: Send) {
     val incoming = p.list("nodes")
+    val latencies = p.map("latencies")
     val rows = remember(incoming) { incoming.filterIsInstance<Map<*, *>>().map(::Panel) }
     var query by rememberSaveable { mutableStateOf("") }
     var deleting by remember { mutableStateOf<Panel?>(null) }
@@ -155,7 +156,7 @@ internal fun Nodes(p: Panel, send: Send) {
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                val ms = node.int("ms")
+                                val ms = (latencies[id] as? Number)?.toInt() ?: -1
                                 Text(
                                     "${node.text("transport")} · ${if (ms < 0) "—" else "$ms ms"}",
                                     style = MaterialTheme.typography.labelMedium,

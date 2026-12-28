@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -82,17 +83,172 @@ void main() {
     setUp(() {
       SharedPreferences.setMockInitialValues({});
       state.nodes = [];
+      state.latency.clear();
       state.activeIndex = 0;
       state.split = SplitMode.rule;
       state.nameRules = [];
       state.lanes = {};
       state.perAppMode = 'off';
       state.perApp = [];
+      state.themeMode = 'auto';
+      state.palette = 'nozomi';
+      state.trafficRangeDays = 1;
+      state.traffic = null;
     });
     tearDown(() async {
       await state.stop();
+      state.setForeground(true);
       messenger.setMockMethodCallHandler(channel, null);
     });
+
+    test(
+      'latency refresh bounds sockets and pauses the queue off screen',
+      () async {
+        final release = Completer<void>();
+        final started = <String>[];
+        var active = 0, peak = 0;
+        state.nodes = [
+          for (var i = 0; i < 1000; i++) a.copyWith(server: 'n$i.test:443'),
+          a.copyWith(server: 'n1.test:443'),
+        ];
+        await IOOverrides.runZoned(
+          () async {
+            final first = state.probeLatencies();
+            final refresh = state.probeLatencies();
+            expect(refresh, same(first));
+            expect(started, hasLength(16));
+            state.setForeground(false);
+            // Drop both an in-flight server and a queued one.
+            await state.removeNode(0);
+            await state.removeNode(998);
+            release.complete();
+            await Future<void>.delayed(Duration.zero);
+            expect(active, 0);
+            expect(started, hasLength(16));
+            expect(state.latency, hasLength(15));
+            expect(state.latency, isNot(contains('n0.test:443')));
+            state.setForeground(true);
+            await first;
+            expect(peak, 16);
+            expect(started, hasLength(999));
+            expect(started.toSet(), hasLength(999));
+            expect(started, isNot(contains('n999.test')));
+            expect(state.latency, hasLength(998));
+          },
+          socketConnect:
+              (host, port, {sourceAddress, sourcePort = 0, timeout}) async {
+                started.add(host as String);
+                active++;
+                if (active > peak) peak = active;
+                await release.future;
+                active--;
+                throw const SocketException('Connection refused');
+              },
+        );
+      },
+    );
+
+    test('a first timeout is distinct from a node not yet measured', () async {
+      state.nodes = [a];
+      await IOOverrides.runZoned(
+        state.probeLatencies,
+        socketConnect:
+            (host, port, {sourceAddress, sourcePort = 0, timeout}) async {
+              throw const SocketException('Timed out');
+            },
+      );
+      expect(state.latency, {a.server: null});
+      await state.updateNode(0, b);
+      expect(state.latency, isEmpty);
+    });
+
+    test(
+      'appearance edits do not rewrite nodes, tile or legacy subscription',
+      () async {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool('tileAuthorized', true);
+        await prefs.setString('tileConfig', 'unchanged');
+        await prefs.setStringList('subNodes', ['A']);
+        state.nodes = [a];
+        state.setThemeMode('light');
+        state.setPalette('yamabiko');
+        state.setThemeMode('dark');
+        await Future<void>.delayed(Duration.zero);
+        await prefs.reload();
+        expect(prefs.getString('theme'), 'dark');
+        expect(prefs.getString('palette'), 'yamabiko');
+        expect(prefs.getString('tileConfig'), 'unchanged');
+        expect(prefs.getStringList('subNodes'), ['A']);
+        expect(prefs.getKeys(), {
+          'tileAuthorized',
+          'tileConfig',
+          'subNodes',
+          'theme',
+          'palette',
+        });
+      },
+    );
+
+    test(
+      'legacy label and palette survive selective writes and reload',
+      () async {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        SharedPreferences.setMockInitialValues({
+          'nodes': jsonEncode([a.toJson()]),
+          'subNodes': ['A'],
+          'palette': 'yamabiko',
+          'ruleCheckedAt': now,
+          'rulesPackCheckedAt': now,
+          'updateCheckedAt': now,
+        });
+        messenger.setMockMethodCallHandler(channel, (_) async => null);
+        final prefs = await SharedPreferences.getInstance();
+        await state.load();
+        expect(state.palette, 'nozomi');
+        expect(state.activeNode!.subscriptionName, 'A');
+        state.setThemeMode('dark');
+        await Future<void>.delayed(Duration.zero);
+        await prefs.reload();
+        expect(prefs.getString('palette'), 'nozomi');
+        expect(prefs.getBool('paletteNozomi'), isTrue);
+        expect(prefs.getStringList('subNodes'), ['A']);
+        await state.addNode(b);
+        expect(prefs.containsKey('subNodes'), isFalse);
+        await prefs.reload();
+        await state.load();
+        expect(state.nodes.map((n) => n.subscriptionName), ['A', null]);
+        expect(state.themeMode, 'dark');
+        expect(state.palette, 'nozomi');
+      },
+    );
+
+    test(
+      'edits during a save flush the final node, lane and tile together',
+      () async {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool('tileAuthorized', true);
+        await state.addNode(a);
+        await state.setLane('work', 'A');
+        final adding = state.addNode(b);
+        await Future<void>.value();
+        state.setActive(1);
+        state.setPerAppMode('allow');
+        state.setPerApp(['app.one']);
+        state.setPerApp(['app.two']);
+        await state.updateNode(0, a.copyWith(name: 'renamed'));
+        await adding;
+        await prefs.reload();
+        expect(prefs.getInt('active'), 1);
+        expect(jsonDecode(prefs.getString('lanes')!), {'work': 'renamed'});
+        expect(jsonDecode(prefs.getString('nodes')!)[0]['name'], 'renamed');
+        expect(prefs.getStringList('perApp'), ['app.two']);
+        final tile = jsonDecode(prefs.getString('tileConfig')!);
+        expect(tile['mode'], 'allow');
+        expect(tile['apps'], ['app.two']);
+        expect(tile['toml'], contains('b.test:443'));
+        expect(tile['toml'], contains('renamed'));
+      },
+    );
 
     test(
       'tile follows the selected node and routing; last deletion clears it',
@@ -161,6 +317,112 @@ void main() {
       expect(state.lanes['work'], 'B');
       expect(state.conn, ConnState.connected);
     });
+
+    String success(Map<String, Object?> body) =>
+        jsonEncode({'status': 200, 'body': jsonEncode(body)});
+
+    test(
+      'late start waits for foreground, then publishes one full sample',
+      () async {
+        final starting = Completer<bool>();
+        final calls = <String>[];
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          switch (call.method) {
+            case 'startVpn':
+              return starting.future;
+            case 'tunnelRunning':
+            case 'vpnActive':
+              return true;
+            case 'tunnelControl':
+              final target = call.arguments['target'] as String;
+              calls.add(target);
+              if (target == '/status') {
+                return success({
+                  'active': 'one',
+                  'stats': {'bytes_up': 17, 'bytes_down': 86},
+                  'paths': [
+                    {'id': 2},
+                  ],
+                });
+              }
+              return success({'hours': [], 'down': 44});
+          }
+          return null;
+        });
+        await state.addNode(a);
+        final opening = state.start();
+        await Future<void>.delayed(Duration.zero);
+        state.setForeground(false);
+        starting.complete(true);
+        await opening;
+        state.setTrafficRangeDays(7);
+        await Future<void>.delayed(Duration.zero);
+        expect(calls, isEmpty);
+        expect(state.isConnected, isTrue);
+        var published = 0;
+        void count() => published++;
+        state.addListener(count);
+        try {
+          state.setForeground(true);
+          await Future<void>.delayed(Duration.zero);
+          expect(calls, ['/status', '/traffic?days=7', '/names']);
+          expect(published, 1);
+          expect(state.totalBytesDown, 86);
+          expect(state.paths.single.id, 2);
+          expect(state.traffic?.down, 44);
+          state.setForeground(false);
+          state.setForeground(true);
+          await Future<void>.delayed(Duration.zero);
+          expect(calls.where((c) => c == '/traffic?days=7'), hasLength(2));
+          expect(published, 2);
+        } finally {
+          state.removeListener(count);
+        }
+      },
+    );
+
+    test(
+      'same-span ledger calls coalesce, old replies cannot race resume',
+      () async {
+        final requests = <Completer<String>>[];
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          switch (call.method) {
+            case 'tunnelRunning':
+            case 'vpnActive':
+              return true;
+            case 'tunnelControl':
+              if (call.arguments['target'] == '/traffic?days=7') {
+                final reply = Completer<String>();
+                requests.add(reply);
+                return reply.future;
+              }
+              return success({});
+          }
+          return null;
+        });
+        state.conn = ConnState.connected;
+        state.setTrafficRangeDays(7);
+        state.traffic = null;
+        state.setTrafficRangeDays(30);
+        state.setTrafficRangeDays(7);
+        await Future<void>.delayed(Duration.zero);
+        expect(requests, hasLength(1));
+        state.setForeground(false);
+        state.setForeground(true);
+        await Future<void>.delayed(Duration.zero);
+        expect(requests, hasLength(2));
+        requests.first.complete(success({'hours': [], 'down': 100}));
+        await Future<void>.delayed(Duration.zero);
+        expect(state.traffic, isNull);
+        state.setTrafficRangeDays(1);
+        state.setTrafficRangeDays(7);
+        await Future<void>.delayed(Duration.zero);
+        expect(requests, hasLength(2));
+        requests.last.complete(success({'hours': [], 'down': 200}));
+        await Future<void>.delayed(Duration.zero);
+        expect(state.traffic?.down, 200);
+      },
+    );
 
     test('a late stopped poll cannot stop the replacement VPN', () async {
       final old = Completer<bool>();

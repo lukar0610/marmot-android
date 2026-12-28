@@ -35,6 +35,11 @@ class MainActivity : FlutterFragmentActivity() {
                         .show()
                     result.success(null)
                 }
+                "patch" -> {
+                    // A new activity needs the full panel before it can apply deltas.
+                    if (shell != null) model.value = model.value.patch(call.arguments as Map<*, *>)
+                    result.success(shell != null)
+                }
                 "render" -> {
                     model.value = Panel(call.arguments as Map<*, *>)
                     if (shell == null) {
@@ -61,6 +66,9 @@ class MainActivity : FlutterFragmentActivity() {
                 else -> result.notImplemented()
             }
         }
+        // A retained engine can have a stable, idle panel and no further
+        // notifications. Ask for a baseline instead of waiting for a delta.
+        if (flutterEngine.dartExecutor.isExecutingDart) bridge.invokeMethod("sync", null)
     }
 
     private fun disposeShell() {

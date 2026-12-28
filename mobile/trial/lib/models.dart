@@ -134,8 +134,9 @@ class NodeConfig {
     final also = (q['also'] ?? '').trim();
     final via = q['via'] ?? '';
     if (also.isNotEmpty &&
-        (via.isNotEmpty || !also.split(',').every(_validWay)))
+        (via.isNotEmpty || !also.split(',').every(_validWay))) {
       return null;
+    }
     // Upstream omits obfs entirely when disabled. The manual form's
     // default must not silently change what a subscription requested.
     final obfsRaw = (q['obfs'] ?? '').trim().toLowerCase();
@@ -305,6 +306,51 @@ class HopStat {
   );
 }
 
+/// Decode the control plane's /status body once per sample. Read sections
+/// independently: a bad optional path or lane must not hide valid counters.
+class TunnelStatus {
+  final Map<String, dynamic> _data;
+  TunnelStatus._(this._data);
+
+  static TunnelStatus? tryDecode(String body) {
+    try {
+      final data = jsonDecode(body);
+      if (data is Map<String, dynamic>) return TunnelStatus._(data);
+    } on FormatException {
+      return null;
+    }
+    return null;
+  }
+
+  String? get active => _data['active'] is String ? _data['active'] : null;
+  bool get waiting => _data['waiting'] is Map;
+  List<PathStat> get paths => _rows(_data['paths'], PathStat.fromJson);
+  List<LaneView> get lanes => _rows(_data['lanes'], LaneView.fromJson);
+
+  StatsSnapshot? get stats {
+    final raw = _data['stats'];
+    if (raw is! Map<String, dynamic>) return null;
+    try {
+      return StatsSnapshot.fromJson(raw);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static List<T> _rows<T>(Object? raw, T Function(Map<String, dynamic>) read) {
+    if (raw is! List) return const [];
+    final rows = <T>[];
+    for (final row in raw.whereType<Map<String, dynamic>>()) {
+      try {
+        rows.add(read(row));
+      } catch (_) {
+        // Ignore just this row, not the other paths or lanes.
+      }
+    }
+    return rows;
+  }
+}
+
 /// One path of a multi-path session, from the control plane's `/status`
 /// (`paths` array — present when the session has more than one path).
 class PathStat {
@@ -337,18 +383,8 @@ class PathStat {
 
   /// The `paths` array of a control-plane `/status` body; empty when the
   /// session has a single path (the core only reports it for > 1).
-  static List<PathStat> listFromStatus(String body) {
-    try {
-      final j = jsonDecode(body);
-      if (j is Map<String, dynamic> && j['paths'] is List) {
-        return [
-          for (final p in j['paths'] as List)
-            if (p is Map<String, dynamic>) PathStat.fromJson(p),
-        ];
-      }
-    } catch (_) {}
-    return const [];
-  }
+  static List<PathStat> listFromStatus(String body) =>
+      TunnelStatus.tryDecode(body)?.paths ?? const [];
 }
 
 /// One snapshot of the metrics endpoint (`GET /` on the metrics listener).
@@ -739,8 +775,9 @@ class NameRule {
       throw const FormatException('IPv4 规则仅支持直连');
     }
     if (isPattern(kind)) {
-      if (utf8.encode(value).length > 1024)
+      if (utf8.encode(value).length > 1024) {
         throw const FormatException('正则最多 1024 字节');
+      }
       return NameRule(kind, value, verdict);
     }
     if (kind == 'cidr') {
@@ -763,8 +800,9 @@ class NameRule {
       }
       value = '${bytes.join('.')}/$bits';
     } else if (kind == 'keyword') {
-      if (RegExp(r'[,\s]').hasMatch(value))
+      if (RegExp(r'[,\s]').hasMatch(value)) {
         throw const FormatException('关键词中请勿使用空格或逗号');
+      }
     } else {
       value = value.toLowerCase().replaceFirst(RegExp(r'\.$'), '');
       if (kind == 'suffix') value = value.replaceFirst(RegExp(r'^\*\.'), '');
@@ -835,8 +873,9 @@ class NameRule {
         verdict.isEmpty) {
       return null;
     }
-    if (isPattern(kind) || kind == 'cidr')
+    if (isPattern(kind) || kind == 'cidr') {
       return parse('$kind,$value,$verdict');
+    }
     return NameRule(kind, value, verdict);
   }
 }
@@ -1002,23 +1041,8 @@ class LaneView {
   );
 
   /// The lanes of a /status body (empty when the run has none).
-  static List<LaneView> listFromStatus(String body) {
-    try {
-      final j = jsonDecode(body);
-      if (j is! Map) return const [];
-      final raw = j['lanes'];
-      if (raw is! List) return const [];
-      final out = <LaneView>[];
-      for (final e in raw) {
-        if (e is Map) {
-          out.add(LaneView.fromJson(e.cast<String, dynamic>()));
-        }
-      }
-      return out;
-    } catch (_) {
-      return const [];
-    }
-  }
+  static List<LaneView> listFromStatus(String body) =>
+      TunnelStatus.tryDecode(body)?.lanes ?? const [];
 }
 
 /// One live connection of the ledger (GET /flows).

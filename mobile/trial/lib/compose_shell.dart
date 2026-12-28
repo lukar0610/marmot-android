@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -18,9 +19,34 @@ import 'widgets.dart';
 
 export 'shell_style.dart';
 
+// Order matches the native tab bar. Details replace the tab content.
+enum ShellTab { dashboard, traffic, nodes, settings }
+
+const _pages = {
+  'import': 'node',
+  'sub': 'node',
+  'add': 'node',
+  'edit': 'node',
+  'trafficApps': 'traffic',
+  'candidates': 'traffic',
+  'hours': 'traffic',
+  'savings': 'traffic',
+  'hosts': 'traffic',
+  'logs': 'settings',
+  'apps': 'settings',
+  'rules': 'rule',
+  'sets': 'rule',
+  'entries': 'rule',
+  'update': 'update',
+};
+
 // Stable, session-local row keys. Snapshots never prefill passwords,
 // subscription URLs or full links. Copy-to-clipboard is performed here.
 class ShellSnapshot {
+  static final _palettes = {
+    for (final p in yamabikoPalettes) p.id: p.accent.toARGB32(),
+  };
+  static final _paletteNames = {for (final p in yamabikoPalettes) p.id: p.name};
   final _ids = Expando<int>();
   int _serial = 0;
   int id(NodeConfig n) => _ids[n] ??= ++_serial;
@@ -50,24 +76,78 @@ class ShellSnapshot {
     ];
   }
 
-  Map<String, Object?> read(AppState s) {
-    final t = s.traffic;
+  // NodeConfig is immutable. Keeping probe results out of these rows also
+  // keeps Compose's search and drag state independent of the probes.
+  final _rows = Expando<Map<String, Object>>();
+  Map<String, Object> _row(NodeConfig n) => _rows[n] ??= {
+    'id': id(n),
+    'name': n.name,
+    'server': n.server,
+    'transport': n.transport.toUpperCase(),
+  };
+
+  // Send the tab and its content together. A traffic tick should not build
+  // the node list, and a dashboard tick should not redraw open forms.
+  Map<String, Object?> read(
+    AppState s, {
+    required ShellTab tab,
+    String route = '',
+  }) {
+    final root = route.isEmpty;
+    final node = s.activeNode;
+    return {
+      'route': route,
+      'tab': tab.index,
+      'style': ShellStyle.current.value,
+      'theme': s.themeMode,
+      'palette': s.palette,
+      'palettes': _palettes,
+      ...Design.instance.tokens.toJson(),
+      'glass': ShellStyle.liquidGlass,
+      'conn': s.conn.name,
+      if (root && (tab == ShellTab.dashboard || tab == ShellTab.nodes))
+        'active': node == null ? -1 : id(node),
+      if (root && tab == ShellTab.nodes) ...{
+        'nodes': [for (final n in s.nodes) _row(n)],
+        'latencies': <int, int>{
+          for (final n in s.nodes)
+            if (s.latency[n.server] case final int ms) id(n): ms,
+        },
+      },
+      if (route == 'rules')
+        'nodes': [
+          for (final n in s.nodes) {'name': n.name, 'server': n.server},
+        ],
+      if (route == 'update' ||
+          (root && (tab == ShellTab.dashboard || tab == ShellTab.settings)))
+        'update': updateLine(s),
+      if (root && tab == ShellTab.dashboard) ..._dashboard(s),
+      if (root && tab == ShellTab.settings) ...{
+        'styles': ShellStyle.choices,
+        'styleOrder': ShellStyle.choices.keys.toList(),
+        'paletteNames': _paletteNames,
+        'paletteOrder': [for (final p in yamabikoPalettes) p.id],
+        'battery': s.batterySaver,
+        'lookup': s.ipLookup,
+        'apps': s.perAppMode == 'off' ? '已关闭' : '${s.perApp.length} 个应用',
+        'rules': '${s.nameRules.length} 条规则 · ${s.lanes.length} 个通道',
+        'subscription': s.subUpdated,
+        'version': kAppVersion,
+        'core': s.version,
+      },
+      if ((root && tab == ShellTab.traffic) || _pages[route] == 'traffic')
+        ..._traffic(s, route),
+    };
+  }
+
+  Map<String, Object?> _dashboard(AppState s) {
     final stats = s.stats;
     final node = s.activeNode;
     final d = s.uptime;
     String pad(int value) => value.toString().padLeft(2, '0');
     return {
-      'style': ShellStyle.current.value,
-      'styles': ShellStyle.choices,
-      'styleOrder': ShellStyle.choices.keys.toList(),
-      'theme': s.themeMode,
-      'palette': s.palette,
-      'paletteNames': {for (final p in yamabikoPalettes) p.id: p.name},
-      'paletteOrder': [for (final p in yamabikoPalettes) p.id],
-      'palettes': {for (final p in yamabikoPalettes) p.id: p.accent.toARGB32()},
-      ...Design.instance.tokens.toJson(),
-      'glass': ShellStyle.liquidGlass,
-      'conn': s.conn.name,
+      'available': s.updateAvailable != null,
+      'split': s.split.name,
       'waitingForExit': s.waitingForExit,
       'error': s.lastError,
       'switching': s.switchingTo,
@@ -76,31 +156,8 @@ class ShellSnapshot {
       'node': node?.name ?? '',
       'server': node?.server ?? '',
       'tags': node?.featureTags.join(' · ') ?? '',
-      'active': node == null ? -1 : id(node),
-      'nodes': [
-        for (final n in s.nodes)
-          {
-            'id': id(n),
-            'name': n.name,
-            'server': n.server,
-            'transport': n.transport.toUpperCase(),
-            'ms': s.latency[n.server],
-          },
-      ],
-      'split': s.split.name,
-      'battery': s.batterySaver,
-      'lookup': s.ipLookup,
-      'apps': s.perAppMode == 'off' ? '已关闭' : '${s.perApp.length} 个应用',
-      'rules': '${s.nameRules.length} 条规则 · ${s.lanes.length} 个通道',
-      'subscription': s.subUpdated,
-      'update': updateLine(s),
-      'available': s.updateAvailable != null,
-      'version': kAppVersion,
-      'core': s.version,
       'down': formatRate(s.downKbps),
       'up': formatRate(s.upKbps),
-      'received': formatBytes(s.totalBytesDown),
-      'sent': formatBytes(s.totalBytesUp),
       'history': [
         for (final p in s.speedHistory) [p.downKbps, p.upKbps],
       ],
@@ -144,6 +201,26 @@ class ShellSnapshot {
           ? '隧道测速 · 10 MiB'
           : '${s.speedMbps!.toStringAsFixed(1)} Mbps · ${s.speedTtfbMs} ms',
       'testing': s.speedTesting,
+    };
+  }
+
+  Map<String, Object?> _traffic(AppState s, String route) {
+    final t = s.traffic;
+    // Detail pages display the ledger, not the live session counters.
+    if (route.isNotEmpty) {
+      if (t == null) return const {};
+      return {
+        'total': formatBytes(t.total),
+        if (route == 'savings') 'direct': formatBytes(t.directTotal),
+        if (route == 'hours') ...{
+          'days': s.trafficRangeDays,
+          if (s.trafficRangeDays == 1) 'bars': trafficBars(t, 1),
+        },
+      };
+    }
+    return {
+      'received': formatBytes(s.totalBytesDown),
+      'sent': formatBytes(s.totalBytesUp),
       'days': s.trafficRangeDays,
       if (t != null) ...{
         'total': formatBytes(t.total),
@@ -160,6 +237,44 @@ class ShellSnapshot {
   }
 }
 
+// StandardMessageCodec carries nested maps/lists. Compare by value, including
+// newly built lists, and explicitly clear optional fields that disappeared.
+// Navigation always replaces the panel, so old detail data is released.
+class ShellUpdates {
+  Map<String, Object?>? _last;
+
+  void reset() => _last = null;
+
+  ({String method, Map<String, Object?> fields})? next(
+    Map<String, Object?> panel,
+  ) {
+    final last = _last;
+    _last = panel;
+    if (last == null ||
+        last['route'] != panel['route'] ||
+        last['tab'] != panel['tab']) {
+      return (method: 'render', fields: panel);
+    }
+    final diff = _changes(last, panel);
+    // Probe results arrive independently. Only this map is patched by ID;
+    // the other nested fields are replaced as a unit (see Panel.patch).
+    if (diff['latencies'] case final Map<int, int> current) {
+      diff['latencies'] = _changes(last['latencies'] as Map<int, int>, current);
+    }
+    return diff.isEmpty ? null : (method: 'patch', fields: diff);
+  }
+
+  Map<K, Object?> _changes<K>(Map<K, Object?> last, Map<K, Object?> next) {
+    const equality = DeepCollectionEquality();
+    return {
+      for (final e in next.entries)
+        if (!equality.equals(last[e.key], e.value)) e.key: e.value,
+      for (final key in last.keys)
+        if (!next.containsKey(key)) key: null,
+    };
+  }
+}
+
 class ComposeShell extends StatefulWidget {
   final Widget classic;
   const ComposeShell({super.key, required this.classic});
@@ -170,6 +285,9 @@ class ComposeShell extends StatefulWidget {
 class _ComposeShellState extends State<ComposeShell> {
   final s = AppState.instance;
   final data = ShellSnapshot();
+  final _updates = ShellUpdates();
+  ShellTab _tab = ShellTab.dashboard;
+  bool _scheduled = false;
   static const bridge = ShellStyle.channel;
   final nodes = NodeDetailsBridge();
   final traffic = TrafficDetailsBridge();
@@ -181,24 +299,6 @@ class _ComposeShellState extends State<ComposeShell> {
   int? _editId;
   int? get _editIndex => _editId == null ? null : _index(_editId);
   int _index(Object? key) => s.nodes.indexWhere((n) => data.id(n) == key);
-
-  static const _pages = {
-    'import': 'node',
-    'sub': 'node',
-    'add': 'node',
-    'edit': 'node',
-    'trafficApps': 'traffic',
-    'candidates': 'traffic',
-    'hours': 'traffic',
-    'savings': 'traffic',
-    'hosts': 'traffic',
-    'logs': 'settings',
-    'apps': 'settings',
-    'rules': 'rule',
-    'sets': 'rule',
-    'entries': 'rule',
-    'update': 'update',
-  };
 
   Map<String, Object?> _detail() => switch (_pages[route]) {
     'node' => nodes.read(s, route, _editIndex),
@@ -225,7 +325,7 @@ class _ComposeShellState extends State<ComposeShell> {
     ShellStyle.current.addListener(_styleChanged);
     s.addListener(_render);
     Design.instance.addListener(_render);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _render());
+    _render();
   }
 
   @override
@@ -243,6 +343,8 @@ class _ComposeShellState extends State<ComposeShell> {
     setState(() {});
     if (classic) {
       if (route == 'rules') s.watchFlows = false;
+      _updates.reset();
+      _tab = ShellTab.dashboard;
       _stack.clear();
       _editId = null;
       _navigation++;
@@ -253,17 +355,33 @@ class _ComposeShellState extends State<ComposeShell> {
   }
 
   void _render() {
-    if (!mounted || classic) return;
-    unawaited(_publish());
+    if (!mounted || classic || _scheduled) return;
+    _scheduled = true;
+    // A burst of probe results, state notifications and the action reply
+    // share one frame. Read state here, not when the first event arrived.
+    WidgetsBinding.instance.scheduleFrameCallback((_) {
+      _scheduled = false;
+      if (mounted && !classic) unawaited(_publish());
+    });
   }
 
   Future<void> _publish() async {
+    final update = _updates.next({
+      ...data.read(s, tab: _tab, route: route),
+      ..._detail(),
+    });
+    if (update == null) return;
     try {
-      await bridge.invokeMethod<void>('render', {
-        ...data.read(s),
-        'route': route,
-        ..._detail(),
-      });
+      // MethodChannel is FIFO. A recreated Android view can ask for a new
+      // baseline rather than showing an incomplete patch as a full panel.
+      final applied = await bridge.invokeMethod<bool>(
+        update.method,
+        update.fields,
+      );
+      if (applied == false && mounted && !classic) {
+        _updates.reset();
+        _render();
+      }
     } on MissingPluginException {
       if (mounted) _fallback();
     } on PlatformException {
@@ -345,6 +463,21 @@ class _ComposeShellState extends State<ComposeShell> {
     final arg = call.arguments;
     if (call.method.contains('.')) return _dispatch(call.method, arg);
     switch (call.method) {
+      case 'sync':
+        // An existing Flutter engine was attached to a fresh Activity.
+        _updates.reset();
+        _render();
+      case 'tab':
+        if (route.isNotEmpty ||
+            arg is! int ||
+            arg < 0 ||
+            arg >= ShellTab.values.length) {
+          return;
+        }
+        if (_tab.index == arg) return;
+        _navigation++;
+        _tab = ShellTab.values[arg];
+        _render();
       case 'back':
         _back();
       case 'liquidGlass':
@@ -397,8 +530,9 @@ class _ComposeShellState extends State<ComposeShell> {
         }
       case 'copy':
         final i = _index(arg);
-        if (i >= 0)
+        if (i >= 0) {
           await Clipboard.setData(ClipboardData(text: s.nodes[i].toLink()));
+        }
       case 'edit':
         if (_index(arg) >= 0) _open('edit', editId: arg as int);
       case 'page':
@@ -423,8 +557,9 @@ class _ComposeShellState extends State<ComposeShell> {
           }
         } else {
           try {
-            if (!await s.installUpdate())
+            if (!await s.installUpdate()) {
               await _notice('请在系统设置中允许安装未知应用，再次点击安装');
+            }
           } catch (_) {
             await _notice('安装失败，请重试');
           }

@@ -32,8 +32,9 @@ String _tunAddr(String raw, int seed) {
       ip.type != InternetAddressType.IPv4 ||
       bits == null ||
       bits < 8 ||
-      bits > 29)
+      bits > 29) {
     return v;
+  }
   final size = 1 << (32 - bits);
   final base = ip.rawAddress.fold<int>(0, (a, b) => (a << 8) | b);
   if (base % size != 0) return v; // Fixed address assigned by the server.

@@ -26,8 +26,9 @@ installRulesPack(
       throw const FormatException('规则包条目格式不对');
     }
     final file = item['file'] as String;
-    if (!known.contains(file))
+    if (!known.contains(file)) {
       continue; // Future lists are not used by this build.
+    }
     final hash = '${item['sha256'] ?? ''}'.toLowerCase();
     final count = item['count'] ?? 0;
     if (hashes.containsKey(file) ||
@@ -49,8 +50,9 @@ installRulesPack(
       final file = entry.key;
       final dest = File('${folder.path}/$file');
       if (await dest.exists() &&
-          (await sha256.bind(dest.openRead()).first).toString() == entry.value)
+          (await sha256.bind(dest.openRead()).first).toString() == entry.value) {
         continue;
+      }
       final bytes = await fetch(file);
       if (bytes.isEmpty || sha256.convert(bytes).toString() != entry.value) {
         throw FormatException('$file 下载不完整或校验失败');

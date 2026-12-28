@@ -35,7 +35,12 @@ void main() {
     state.subUrl = '';
     state.watchFlows = false;
     state.nameRules = [];
+    state.trafficRangeDays = 1;
     state.traffic = null;
+    state.latency.clear();
+    state.speedHistory.clear();
+    state.themeMode = 'auto';
+    state.palette = 'nozomi';
     state.customSets.sets = [];
   });
 
@@ -102,6 +107,16 @@ void main() {
     messenger.setMockMethodCallHandler(ShellStyle.channel, (call) async {
       calls.add(call.method);
       if (call.method == 'render') panel = call.arguments as Map;
+      if (call.method == 'patch') {
+        (call.arguments as Map).forEach((key, value) {
+          if (value == null) {
+            panel.remove(key);
+          } else {
+            panel[key] = value;
+          }
+        });
+        return true;
+      }
       return null;
     });
     Future<void> send(String method, [Object? arg]) async {
@@ -133,13 +148,23 @@ void main() {
     await tester.pump();
     await send('liquidGlass', true);
     expect(panel['glass'], isTrue);
+    expect(panel['tab'], ShellTab.dashboard.index);
+    expect(panel, isNot(contains('nodes')));
+    await send('tab', ShellTab.nodes.index);
+    expect(panel['tab'], ShellTab.nodes.index);
+    expect(panel, isNot(contains('history')));
     await send('edit', (panel['nodes'] as List).first['id']);
     expect(panel['route'], 'edit');
+    expect(panel, isNot(contains('nodes')));
+    await send('tab', ShellTab.settings.index);
+    expect(panel['tab'], ShellTab.nodes.index);
     expect(panel['nodeDetails']['name'], 'Test');
     expect(panel.toString(), isNot(contains('hidden-key')));
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(panel['route'], '');
+    expect(panel['tab'], ShellTab.nodes.index);
+    expect(panel['nodes'], hasLength(1));
     for (final page in [
       'import',
       'sub',
@@ -225,6 +250,140 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('one patch per frame and full recovery after a lost host', (
+    tester,
+  ) async {
+    final frames = <MethodCall>[];
+    var attached = true;
+    messenger.setMockMethodCallHandler(ShellStyle.channel, (call) async {
+      frames.add(call);
+      if (call.method == 'patch') return attached;
+      return null;
+    });
+    ShellStyle.current.value = 'material';
+    await tester.pumpWidget(
+      const MaterialApp(home: ComposeShell(classic: Text('classic home'))),
+    );
+    await tester.pumpAndSettle();
+    expect(frames.single.method, 'render');
+    state.setThemeMode('light');
+    state.setThemeMode('dark');
+    state.setPalette('yamabiko');
+    await tester.pumpAndSettle();
+    expect(frames, hasLength(2));
+    expect(frames.last.method, 'patch');
+    expect(frames.last.arguments, {'theme': 'dark', 'palette': 'yamabiko'});
+    state.setIpLookup(false); // Only settings shows this preference.
+    state.setIpLookup(true);
+    await tester.pumpAndSettle();
+    expect(frames, hasLength(2));
+    attached = false;
+    state.setThemeMode('auto');
+    await tester.pumpAndSettle();
+    expect(frames.map((frame) => frame.method), [
+      'render',
+      'patch',
+      'patch',
+      'render',
+    ]);
+    final restored = frames.last.arguments as Map;
+    expect(restored['theme'], 'auto');
+    expect(restored['palette'], 'yamabiko');
+    expect(restored, contains('history'));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  test('patches remove stale ledger fields and skip unchanged nested rows', () {
+    final snapshot = ShellSnapshot();
+    final updates = ShellUpdates();
+    Map<String, Object?> read() => snapshot.read(state, tab: ShellTab.traffic);
+    state.traffic = TrafficSnapshot.fromJson({
+      'down': 1024,
+      'hours': [
+        {'hour': 8, 'down': 1024},
+      ],
+    });
+    expect(updates.next(read())!.method, 'render');
+    expect(updates.next(read()), isNull);
+    final details = snapshot.read(state, tab: ShellTab.traffic, route: 'hours');
+    expect(details['bars'], read()['bars']);
+    expect(details, isNot(contains('received')));
+    state.traffic = null;
+    final patch = updates.next(read())!;
+    expect(patch.method, 'patch');
+    expect(patch.fields.keys, containsAll(['total', 'bars', 'rangeDown']));
+    expect(patch.fields.values, everyElement(isNull));
+    expect(updates.next(read()), isNull);
+    expect(updates.next(details)!.method, 'render');
+  });
+
+  test('dashboard cost is independent of the number of inactive nodes', () {
+    final snapshot = ShellSnapshot();
+    final updates = ShellUpdates();
+    Map<String, Object?> read() =>
+        snapshot.read(state, tab: ShellTab.dashboard);
+    state.nodes = [
+      const NodeConfig(name: 'A', server: 'a.test:443', password: 'p'),
+    ];
+    final original = read();
+    updates.next(original);
+    state.nodes.addAll(
+      List.generate(
+        999,
+        (i) => NodeConfig(
+          name: 'N$i',
+          server: 'host$i.test:443',
+          password: 'secret',
+        ),
+      ),
+    );
+    expect(updates.next(read()), isNull);
+    final nodes = snapshot.read(state, tab: ShellTab.nodes);
+    final before = nodes['nodes'] as List;
+    expect(before, hasLength(1000));
+    expect(updates.next(nodes)!.method, 'render');
+    state.latency[state.nodes.last.server] = 42;
+    final changed = snapshot.read(state, tab: ShellTab.nodes);
+    final after = changed['nodes'] as List;
+    expect(after.first, same(before.first));
+    expect(after.last, same(before.last));
+    expect(nodes['latencies'], isEmpty);
+    final id = after.last['id'];
+    final patch = updates.next(changed)!;
+    expect(patch.fields, {
+      'latencies': {id: 42},
+    });
+    const codec = StandardMethodCodec();
+    final wire = codec.encodeMethodCall(MethodCall(patch.method, patch.fields));
+    expect(wire.lengthInBytes, lessThan(64));
+    expect(codec.decodeMethodCall(wire).arguments, patch.fields);
+    expect(updates.next(read())!.method, 'render');
+  });
+
+  test('latencies follow node IDs through reorder, timeout and deletion', () {
+    final snapshot = ShellSnapshot();
+    final updates = ShellUpdates();
+    Map<String, Object?> read() => snapshot.read(state, tab: ShellTab.nodes);
+    const a = NodeConfig(name: 'A', server: 'a.test:443', password: 'a');
+    const b = NodeConfig(name: 'B', server: 'b.test:443', password: 'b');
+    state.nodes = [a, b];
+    state.latency.addAll({a.server: 30, b.server: 0});
+    final first = updates.next(read())!;
+    final idA = snapshot.id(a), idB = snapshot.id(b);
+    expect(first.fields['latencies'], {idA: 30, idB: 0});
+    state.nodes = [b, a];
+    state.activeIndex = 1;
+    expect(updates.next(read())!.fields.keys, ['nodes']);
+    state.latency[a.server] = null;
+    expect(updates.next(read())!.fields, {
+      'latencies': {idA: null},
+    });
+    state.nodes.removeAt(0);
+    state.activeIndex = 0;
+    expect(updates.next(read())!.fields['latencies'], {idB: null});
+    expect(updates.next(read()), isNull);
+  });
+
   test('hourly and daily bars match the selected ledger range', () {
     final traffic = TrafficSnapshot.fromJson({
       'hours': [
@@ -259,7 +418,7 @@ void main() {
       state.activeIndex = 1;
       state.conn = ConnState.connected;
       final selected = state.activeNode;
-      final before = snapshot.read(state);
+      final before = snapshot.read(state, tab: ShellTab.nodes);
       final encoded = const StandardMessageCodec().encodeMessage(before);
       final decoded = const StandardMessageCodec().decodeMessage(encoded);
       expect(decoded, equals(before));
@@ -276,7 +435,10 @@ void main() {
       await state.moveNode(0, 3);
       expect(state.activeNode, same(selected));
       expect(state.conn, ConnState.connected);
-      expect(snapshot.read(state)['active'], before['active']);
+      expect(
+        snapshot.read(state, tab: ShellTab.nodes)['active'],
+        before['active'],
+      );
       expect(prefs.getInt('active'), 2);
       final stored = jsonDecode(prefs.getString('nodes')!) as List;
       expect(stored.last, selected!.toJson());

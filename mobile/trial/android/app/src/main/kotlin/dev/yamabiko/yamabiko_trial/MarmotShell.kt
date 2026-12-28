@@ -36,26 +36,6 @@ import ui.feice.mochi.theme.lightColorScheme as mochiLight
 
 internal typealias Send = (String, Any?) -> Unit
 
-internal data class Panel(private val fields: Map<*, *>) {
-    fun text(k: String) = fields[k]?.toString().orEmpty()
-
-    fun yes(k: String) = fields[k] == true
-
-    fun factor(k: String) = (fields[k] as? Number)?.toFloat() ?: 1f
-
-    fun map(k: String) = fields[k] as? Map<*, *> ?: emptyMap<String, Any>()
-
-    fun list(k: String) = fields[k] as? List<*> ?: emptyList<Any>()
-
-    fun int(k: String) = (fields[k] as? Number)?.toInt() ?: -1
-
-    val connected
-        get() = text("conn") == "connected"
-
-    val busy
-        get() = text("conn") == "starting"
-}
-
 private val pages = listOf("仪表盘", "流量", "节点", "设置")
 
 private val tabIcons by lazy {
@@ -81,7 +61,7 @@ private val tabIcons by lazy {
 internal fun MarmotShell(p: Panel, send: Send) {
     // Keep navigation above the provider: switching a component library
     // replaces its composition, not the current tab, scroll or search state.
-    var tab by remember { mutableIntStateOf(0) }
+    val tab = p.int("tab").coerceIn(pages.indices)
     val holder = rememberSaveableStateHolder()
     ShellTheme(p) {
         val skin = LocalSkin.current
@@ -149,7 +129,7 @@ internal fun MarmotShell(p: Panel, send: Send) {
                             }
                         }
                     }
-                    if (route.isNotEmpty())
+                    if (route.isNotEmpty()) {
                         key(route) {
                             Box(
                                 Modifier.weight(1f)
@@ -174,18 +154,26 @@ internal fun MarmotShell(p: Panel, send: Send) {
                                 }
                             }
                         }
-                    else
-                        AnimatedContent(tab, label = "page", modifier = Modifier.weight(1f)) { page
-                            ->
+                    } else {
+                        // Keep the outgoing panel during the fade, but do not
+                        // animate a metric update within the same tab.
+                        AnimatedContent(
+                            targetState = p,
+                            contentKey = { it.int("tab") },
+                            label = "page",
+                            modifier = Modifier.weight(1f),
+                        ) { panel ->
+                            val page = panel.int("tab")
                             holder.SaveableStateProvider(page) {
                                 when (page) {
-                                    0 -> Dashboard(p, send) { tab = 2 }
-                                    1 -> Traffic(p, send)
-                                    2 -> Nodes(p, send)
-                                    else -> Settings(p, send)
+                                    0 -> Dashboard(panel, send) { send("tab", 2) }
+                                    1 -> Traffic(panel, send)
+                                    2 -> Nodes(panel, send)
+                                    else -> Settings(panel, send)
                                 }
                             }
                         }
+                    }
                 }
             }
             if (route.isEmpty()) {
@@ -214,7 +202,7 @@ internal fun MarmotShell(p: Panel, send: Send) {
                     }
                     BottomTabs(tab) { target ->
                         focus.clearFocus()
-                        tab = target
+                        send("tab", target)
                     }
                 }
             }
@@ -336,7 +324,11 @@ private fun UpdateDetails(p: Panel, send: Send) {
         Sheet {
             Label(p.text("update"))
             if (p.text("notes").isNotBlank()) Text(p.text("notes"))
-            if (busy) LinearProgressIndicator(progress = { p.factor("progress") }, modifier = Modifier.fillMaxWidth())
+            if (busy)
+                LinearProgressIndicator(
+                    progress = { p.factor("progress") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             if (p.text("updateError").isNotEmpty())
                 Text(p.text("updateError"), color = MaterialTheme.colorScheme.error)
             Action(
@@ -350,7 +342,10 @@ private fun UpdateDetails(p: Panel, send: Send) {
             }
             if (p.text("phase").isEmpty()) {
                 Action("优先 GH-Proxy") { send("download", "proxy") }
-                Text("下载停滞会自动切换线路，安装前校验 GitHub 官方 SHA-256。", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    "下载停滞会自动切换线路，安装前校验 GitHub 官方 SHA-256。",
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
         }
     }

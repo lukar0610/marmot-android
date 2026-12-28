@@ -5,6 +5,27 @@ import 'package:yamabiko_trial/config.dart';
 import 'package:yamabiko_trial/models.dart';
 
 void main() {
+  test('control status isolates malformed optional rows and counters', () {
+    final sample = TunnelStatus.tryDecode('''{
+      "active":"demo", "waiting":{}, "stats":{"bytes_down":4096},
+      "paths":[null, {"id":"bad"}, {"id":2, "active":true}],
+      "lanes":[{"connections":"bad"}, {"name":"work", "connections":3}]
+    }''')!;
+    expect(sample.active, 'demo');
+    expect(sample.waiting, isTrue);
+    expect(sample.paths.single.id, 2);
+    expect(sample.lanes.single.connections, 3);
+    expect(sample.stats?.bytesDown, 4096);
+    final bad = TunnelStatus.tryDecode(
+      '{"active":1,"stats":{"bytes_down":false},"paths":[{"id":3}]}',
+    )!;
+    expect(bad.stats, isNull);
+    expect(bad.active, isNull);
+    expect(bad.paths.single.id, 3);
+    expect(TunnelStatus.tryDecode('[]'), isNull);
+    expect(TunnelStatus.tryDecode('{'), isNull);
+  });
+
   group('NodeConfig links', () {
     test('parses a tsubasa:// share link', () {
       final n = NodeConfig.fromLink(

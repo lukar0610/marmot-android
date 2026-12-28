@@ -37,8 +37,9 @@ List<String> convertRuleSet(
   for (final raw in const LineSplitter().convert(body)) {
     var line = raw.trim();
     if (line.isEmpty || line == 'payload:') continue;
-    if (line.startsWith('#') || line.startsWith('//') || line.startsWith(';'))
+    if (line.startsWith('#') || line.startsWith('//') || line.startsWith(';')) {
       continue;
+    }
     final comment = line.indexOf(' #');
     if (comment >= 0) line = line.substring(0, comment).trim();
     if (line.startsWith('- ')) line = line.substring(2).trim();

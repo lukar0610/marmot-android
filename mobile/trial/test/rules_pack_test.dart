@@ -24,11 +24,12 @@ void main() {
     for (final fail in [false, true]) {
       await expectLater(
         installRulesPack(dir, (file) async {
-          if (file == 'manifest.json')
+          if (file == 'manifest.json') {
             return manifest([
               entry,
               {...entry, 'file': 'direct.txt'},
             ]);
+          }
           if (file == 'gfw.txt') return content;
           if (fail) throw const HttpException('offline');
           return [0];

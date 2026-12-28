@@ -7,6 +7,7 @@
 // control plane (/status) for the stats that drive the run page's figures.
 
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' show Random;
@@ -40,11 +41,22 @@ class LossSample {
   const LossSample(this.at, this.recovered, this.delivered);
 }
 
-/// How much [cur] adds on [prev]; a counter below the last reading is a new
-/// client's counter (an exit move), so it starts from zero.
-int _delta(int cur, int prev) => cur >= prev ? cur - prev : cur;
-
 enum ConnState { stopped, starting, connected, error }
+
+enum _Pref {
+  nodes,
+  active,
+  split,
+  theme,
+  palette,
+  ipLookup,
+  batterySaver,
+  perAppMode,
+  perApp,
+  nameRules,
+  lanes,
+  subscription,
+}
 
 class AppState extends ChangeNotifier {
   AppState._();
@@ -68,22 +80,60 @@ class AppState extends ChangeNotifier {
   // ---- 节点测速 (latency, ms, per node server) ----
   // Missing = not probed yet; null = the probe got no answer.
   final Map<String, int?> latency = {};
-  final Set<String> _probing = {};
+  // Large subscriptions must not exhaust the process's sockets. All refresh
+  // gestures share one batch, including results that have already arrived.
+  static const _probeLimit = 16;
+  final _probeQueue = Queue<String>();
+  final _batchServers = <String>{};
+  int _activeProbes = 0;
+  Completer<void>? _probeDone;
 
-  /// Probes every saved node in parallel; results land in [latency].
-  Future<void> probeLatencies() async {
-    await Future.wait([for (final n in nodes) _probeLatency(n.server)]);
+  Future<void> probeLatencies() {
+    for (final node in nodes) {
+      if (node.server.isNotEmpty && _batchServers.add(node.server)) {
+        _probeQueue.add(node.server);
+      }
+    }
+    final done = _probeDone ??= Completer<void>();
+    _pumpProbes();
+    return done.future;
+  }
+
+  void _pumpProbes() {
+    while (_foreground &&
+        _activeProbes < _probeLimit &&
+        _probeQueue.isNotEmpty) {
+      _activeProbes++;
+      unawaited(_probeLatency(_probeQueue.removeFirst()));
+    }
+    if (_activeProbes == 0 && _probeQueue.isEmpty) {
+      _batchServers.clear();
+      _probeDone?.complete();
+      _probeDone = null;
+    }
   }
 
   Future<void> _probeLatency(String server) async {
-    if (server.isEmpty || _probing.contains(server)) return;
-    _probing.add(server);
-    final ms = await _rttMs(server);
-    _probing.remove(server);
-    if (latency[server] != ms) {
-      latency[server] = ms;
-      notifyListeners();
+    try {
+      final ms = await _rttMs(server);
+      if (!_batchServers.contains(server)) return;
+      if (!latency.containsKey(server) || latency[server] != ms) {
+        latency[server] = ms;
+        notifyListeners();
+      }
+    } finally {
+      _activeProbes--;
+      _pumpProbes();
     }
+  }
+
+  void _pruneProbes() {
+    if (_probeDone == null && latency.isEmpty) return;
+    final saved = {for (final node in nodes) node.server};
+    latency.removeWhere((server, _) => !saved.contains(server));
+    _batchServers.retainAll(saved);
+    _probeQueue.retainWhere(saved.contains);
+    _pumpProbes();
   }
 
   /// TCP connect time to the node's host. The tunnel port is UDP only: a
@@ -217,18 +267,17 @@ class AppState extends ChangeNotifier {
   TrafficSnapshot? get traffic => _trafficSpans[trafficRangeDays];
   set traffic(TrafficSnapshot? s) => _trafficSpans[trafficRangeDays] = s;
   int _trafficTick = 0;
+  final _trafficInFlight = <int>{};
   double downKbps = 0;
   double upKbps = 0;
   final List<SpeedPoint> speedHistory = [];
-  static const int _historyMax = 90; // ~3 minutes at a 2s poll
+  static const int _historyMax = 90; // ~90 seconds at a 1s poll
 
   Timer? _pollTimer;
   Timer? _hopTimer;
   List<String> _hopNames = const [];
   int _hopIndex = 0;
   bool _vpnExpected = false;
-  int _lastBytesUp = 0;
-  int _lastBytesDown = 0;
   // The run page's 累计 counters come from these totals rather than the
   // snapshot: an exit move (端口跳跃) builds a new client in the core and its
   // counters start from zero again (see MetricTotals).
@@ -289,6 +338,7 @@ class AppState extends ChangeNotifier {
     } else {
       nodes = <NodeConfig>[];
     }
+    _pruneProbes();
     activeIndex = sp.getInt('active') ?? 0;
     if (activeIndex < 0 || activeIndex >= nodes.length) activeIndex = 0;
     split = (sp.getString('split') ?? 'rule') == 'global'
@@ -297,17 +347,20 @@ class AppState extends ChangeNotifier {
     themeMode = sp.getString('theme') ?? 'auto';
     palette = sp.getString('palette') ?? 'nozomi';
     // 2.3.0 moved the default palette from Yamabiko green to Nozomi navy (the
-    // ClashMetaForAndroid look). _persist writes the palette on every save, so
-    // an install that never picked one has 'yamabiko' stored: treat it as
-    // unpicked once, then remember we did.
+    // ClashMetaForAndroid look). Older versions wrote the palette on every
+    // save, even when not picked. Persist the migration before marking it done.
     if (!(sp.getBool('paletteNozomi') ?? false)) {
-      if (palette == 'yamabiko') palette = 'nozomi';
+      if (palette == 'yamabiko') {
+        palette = 'nozomi';
+        await sp.setString('palette', palette);
+      }
       await sp.setBool('paletteNozomi', true);
     }
     ipLookup = sp.getBool('ipLookup') ?? true;
     batterySaver = sp.getBool('batterySaver') ?? false;
     perAppMode = sp.getString('perAppMode') ?? 'off';
     perApp = sp.getStringList('perApp') ?? [];
+    nameRules = [];
     try {
       final rawRules = sp.getString('nameRules');
       if (rawRules != null && rawRules.isNotEmpty) {
@@ -326,6 +379,7 @@ class AppState extends ChangeNotifier {
       for (final r in nameRules)
         if (!r.isList || File(r.value).existsSync()) r,
     ];
+    lanes = {};
     try {
       final rawLanes = sp.getString('lanes');
       if (rawLanes != null && rawLanes.isNotEmpty) {
@@ -428,29 +482,77 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<void> _persist() async {
-    final sp = await SharedPreferences.getInstance();
-    await _syncTile(sp);
-    await sp.setString(
-      'nodes',
-      jsonEncode(nodes.map((n) => n.toJson()).toList()),
-    );
-    await sp.setInt('active', activeIndex);
-    await sp.setString('split', split == SplitMode.global ? 'global' : 'rule');
-    await sp.setString('theme', themeMode);
-    await sp.setString('palette', palette);
-    await sp.setBool('ipLookup', ipLookup);
-    await sp.setBool('batterySaver', batterySaver);
-    await sp.setString('perAppMode', perAppMode);
-    await sp.setStringList('perApp', perApp);
-    await sp.setString(
-      'nameRules',
-      jsonEncode(nameRules.map((r) => r.toJson()).toList()),
-    );
-    await sp.setString('lanes', jsonEncode(lanes));
-    await sp.setString('subUrl', subUrl);
-    if (sp.containsKey('subNodes')) await sp.remove('subNodes');
-    await sp.setString('subUpdated', subUpdated);
+  // Serialize writes. Changes made together (e.g. mode + app selection)
+  // share a flush; those made during a platform call join the next batch.
+  // Awaiting a node edit also waits for its selected index and tile snapshot.
+  final _dirtyPrefs = <_Pref>{};
+  Future<void>? _saving;
+
+  Future<void> _persist(_Pref field, [_Pref? related]) {
+    _dirtyPrefs.add(field);
+    if (related != null) _dirtyPrefs.add(related);
+    return _saving ??= _flushPrefs();
+  }
+
+  Future<void> _flushPrefs() async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      while (_dirtyPrefs.isNotEmpty) {
+        final batch = _dirtyPrefs.toSet();
+        _dirtyPrefs.clear();
+        // Generating a tile config can encode all nodes and randomize hop
+        // ports. Appearance changes must not touch the tunnel configuration.
+        if (batch.any((f) => f != _Pref.theme && f != _Pref.palette)) {
+          await _syncTile(sp);
+        }
+        if (batch.contains(_Pref.nodes)) {
+          final saved = await sp.setString(
+            'nodes',
+            jsonEncode(nodes.map((n) => n.toJson()).toList()),
+          );
+          // Only retire legacy labels once the nodes contain their origins.
+          if (saved && sp.containsKey('subNodes')) await sp.remove('subNodes');
+        }
+        if ((batch.contains(_Pref.nodes) || batch.contains(_Pref.active)) &&
+            sp.getInt('active') != activeIndex) {
+          await sp.setInt('active', activeIndex);
+        }
+        if (batch.contains(_Pref.split)) {
+          await sp.setString('split', split.name);
+        }
+        if (batch.contains(_Pref.theme)) await sp.setString('theme', themeMode);
+        if (batch.contains(_Pref.palette)) {
+          await sp.setString('palette', palette);
+        }
+        if (batch.contains(_Pref.ipLookup)) {
+          await sp.setBool('ipLookup', ipLookup);
+        }
+        if (batch.contains(_Pref.batterySaver)) {
+          await sp.setBool('batterySaver', batterySaver);
+        }
+        if (batch.contains(_Pref.perAppMode)) {
+          await sp.setString('perAppMode', perAppMode);
+        }
+        if (batch.contains(_Pref.perApp)) {
+          await sp.setStringList('perApp', perApp);
+        }
+        if (batch.contains(_Pref.nameRules)) {
+          await sp.setString(
+            'nameRules',
+            jsonEncode(nameRules.map((r) => r.toJson()).toList()),
+          );
+        }
+        if (batch.contains(_Pref.lanes)) {
+          await sp.setString('lanes', jsonEncode(lanes));
+        }
+        if (batch.contains(_Pref.subscription)) {
+          await sp.setString('subUrl', subUrl);
+          await sp.setString('subUpdated', subUpdated);
+        }
+      }
+    } finally {
+      _saving = null;
+    }
   }
 
   Future<void> start() async {
@@ -578,7 +680,7 @@ class AppState extends ChangeNotifier {
   Future<void> addNode(NodeConfig n) async {
     nodes.add(n);
     if (nodes.length == 1) activeIndex = 0;
-    await _persist();
+    await _persist(_Pref.nodes);
     notifyListeners();
   }
 
@@ -586,16 +688,18 @@ class AppState extends ChangeNotifier {
     if (index < 0 || index >= nodes.length) return;
     final oldName = nodes[index].name;
     final usedByLane = lanes.containsValue(oldName);
+    final oldServer = nodes[index].server;
     nodes[index] = n;
+    if (oldServer != n.server) _pruneProbes();
     // Lanes refer to display names. Only retarget an unambiguous rename.
-    if (usedByLane &&
-        oldName != n.name &&
-        !nodes.any((e) => e.name == oldName)) {
+    final renamed =
+        usedByLane && oldName != n.name && !nodes.any((e) => e.name == oldName);
+    if (renamed) {
       lanes = lanes.map(
         (lane, target) => MapEntry(lane, target == oldName ? n.name : target),
       );
     }
-    await _persist();
+    await _persist(_Pref.nodes, renamed ? _Pref.lanes : null);
     notifyListeners();
     if (isConnected &&
         (index == activeIndex || (usedByLane && split == SplitMode.rule))) {
@@ -610,8 +714,9 @@ class AppState extends ChangeNotifier {
         from < 0 ||
         to < 0 ||
         from >= nodes.length ||
-        to >= nodes.length)
+        to >= nodes.length) {
       return;
+    }
     nodes.insert(to, nodes.removeAt(from));
     if (activeIndex == from) {
       activeIndex = to;
@@ -621,13 +726,14 @@ class AppState extends ChangeNotifier {
       activeIndex++;
     }
     notifyListeners();
-    await _persist();
+    await _persist(_Pref.nodes);
   }
 
   Future<void> removeNode(int index) async {
     if (index < 0 || index >= nodes.length) return;
     if (index == activeIndex && (isConnected || isBusy)) return;
     nodes.removeAt(index);
+    _pruneProbes();
     if (index < activeIndex) activeIndex--;
     if (activeIndex >= nodes.length) {
       activeIndex = nodes.isEmpty ? 0 : nodes.length - 1;
@@ -635,14 +741,14 @@ class AppState extends ChangeNotifier {
     // A Dismissible must leave the tree before the next frame, even while
     // storage is busy saving the new selection.
     notifyListeners();
-    await _persist();
+    await _persist(_Pref.nodes);
   }
 
   void setActive(int index) {
     if (isBusy) return;
     if (index < 0 || index >= nodes.length || index == activeIndex) return;
     activeIndex = index;
-    _persist();
+    unawaited(_persist(_Pref.active));
     if (conn == ConnState.connected) {
       switchingTo = nodes[index].name;
       restart();
@@ -655,7 +761,7 @@ class AppState extends ChangeNotifier {
   void setSplit(SplitMode mode) {
     if (mode == split) return;
     split = mode;
-    _persist();
+    unawaited(_persist(_Pref.split));
     notifyListeners();
     if (conn == ConnState.connected) restart();
   }
@@ -787,14 +893,14 @@ class AppState extends ChangeNotifier {
   void setThemeMode(String v) {
     if (themeMode == v) return;
     themeMode = v;
-    _persist();
+    unawaited(_persist(_Pref.theme));
     notifyListeners();
   }
 
   void setPalette(String v) {
     if (palette == v) return;
     palette = v;
-    _persist();
+    unawaited(_persist(_Pref.palette));
     notifyListeners();
   }
 
@@ -803,20 +909,21 @@ class AppState extends ChangeNotifier {
   void setPerAppMode(String v) {
     if (perAppMode == v) return;
     perAppMode = v;
-    _persist();
+    unawaited(_persist(_Pref.perAppMode));
     notifyListeners();
   }
 
   void setPerApp(List<String> packages) {
+    if (listEquals(perApp, packages)) return;
     perApp = List<String>.from(packages);
-    _persist();
+    unawaited(_persist(_Pref.perApp));
     notifyListeners();
   }
 
   void setIpLookup(bool v) {
     if (ipLookup == v) return;
     ipLookup = v;
-    _persist();
+    unawaited(_persist(_Pref.ipLookup));
     notifyListeners();
   }
 
@@ -826,7 +933,7 @@ class AppState extends ChangeNotifier {
   void setBatterySaver(bool v) {
     if (batterySaver == v) return;
     batterySaver = v;
-    _persist();
+    unawaited(_persist(_Pref.batterySaver));
     notifyListeners();
     if (conn == ConnState.connected) restart();
   }
@@ -855,8 +962,9 @@ class AppState extends ChangeNotifier {
         return '正则校验失败，请重试';
       }
     }
-    if (!NameRule.verdicts.contains(verdict) && !lanes.containsKey(verdict))
+    if (!NameRule.verdicts.contains(verdict) && !lanes.containsKey(verdict)) {
       return '通道不存在';
+    }
     final rules = [...nameRules];
     final i = original == null ? -1 : rules.indexOf(original);
     if (original != null && i < 0) return '规则已变更，请重新选择';
@@ -865,8 +973,9 @@ class AppState extends ChangeNotifier {
       final same = NameRule.isPattern(rule.kind)
           ? r.value == rule.value
           : r.value.toLowerCase() == rule.value.toLowerCase();
-      if (same)
+      if (same) {
         return r.verdict == rule.verdict ? '已存在相同规则' : '已有不同走向的规则，请在手动规则中编辑';
+      }
     }
     if (i < 0) {
       rules.add(rule);
@@ -880,7 +989,7 @@ class AppState extends ChangeNotifier {
   /// Replaces the name rules; a running tunnel picks them up on a restart.
   Future<void> setNameRules(List<NameRule> rules) async {
     nameRules = rules;
-    await _persist();
+    await _persist(_Pref.nameRules);
     notifyListeners();
     if (split == SplitMode.rule && isConnected) await restart();
   }
@@ -949,8 +1058,9 @@ class AppState extends ChangeNotifier {
     final limit = url.endsWith('/manifest.json') ? 1 << 20 : 32 << 20;
     final out = BytesBuilder(copy: false);
     await for (final chunk in resp.timeout(const Duration(seconds: 60))) {
-      if (out.length + chunk.length > limit)
+      if (out.length + chunk.length > limit) {
         throw const FormatException('规则包文件过大');
+      }
       out.add(chunk);
     }
     return out.takeBytes();
@@ -1028,7 +1138,7 @@ class AppState extends ChangeNotifier {
   /// Adds or replaces a lane; a running tunnel picks it up on a restart.
   Future<void> setLane(String lane, String node) async {
     lanes = {...lanes, lane: node};
-    await _persist();
+    await _persist(_Pref.lanes);
     notifyListeners();
     if (split == SplitMode.rule && isConnected) await restart();
   }
@@ -1039,7 +1149,7 @@ class AppState extends ChangeNotifier {
       return '仍有分流规则使用通道 $lane，请先修改或删除对应规则';
     }
     lanes = {...lanes}..remove(lane);
-    await _persist();
+    await _persist(_Pref.lanes);
     notifyListeners();
     if (split == SplitMode.rule && isConnected) await restart();
     return null;
@@ -1070,7 +1180,7 @@ class AppState extends ChangeNotifier {
     final live = LaneView.listFromStatus(body);
     if (live.isNotEmpty) lanesLive = live;
     lanes = {...lanes, lane: node};
-    await _persist();
+    await _persist(_Pref.lanes);
     notifyListeners();
     return '';
   }
@@ -1121,13 +1231,14 @@ class AppState extends ChangeNotifier {
 
     final merged = mergeSubscription(nodes, activeIndex, parsed);
     nodes = merged.nodes;
+    _pruneProbes();
     activeIndex = merged.active;
     subUrl = u;
     final now = DateTime.now();
     String two(int v) => v.toString().padLeft(2, '0');
     subUpdated =
         '${now.year}-${two(now.month)}-${two(now.day)} ${two(now.hour)}:${two(now.minute)}';
-    await _persist();
+    await _persist(_Pref.nodes, _Pref.subscription);
     notifyListeners();
     if (conn == ConnState.connected) restart();
     return '';
@@ -1209,8 +1320,9 @@ class AppState extends ChangeNotifier {
     if (batterySaver) return;
     // With lanes the config lists the nodes themselves (the exits' spread is
     // not there to switch between), so there is nothing to hop over.
-    if ((split == SplitMode.rule && lanes.isNotEmpty) || node.needsNodeSpec)
+    if ((split == SplitMode.rule && lanes.isNotEmpty) || node.needsNodeSpec) {
       return;
+    }
     _hopNames = hopExitNames(node);
     _hopIndex = 0;
     if (_hopNames.length < 2) return;
@@ -1268,6 +1380,7 @@ class AppState extends ChangeNotifier {
     if (_foreground == v) return;
     _foreground = v;
     if (v) {
+      _pumpProbes();
       if (conn == ConnState.connected) {
         _startPolling();
       } else {
@@ -1280,15 +1393,19 @@ class AppState extends ChangeNotifier {
 
   void _startPolling() {
     _stopPolling();
-    _pollTimer = Timer.periodic(
-      _foreground ? const Duration(seconds: 1) : const Duration(seconds: 15),
-      (_) => _poll(),
-    );
+    // A pending VPN start can finish after the app has left the screen.
+    if (!_foreground) return;
+    // The previous span may have been cached before a long pause. Refresh it
+    // on the first sample rather than waiting up to 20 seconds after resume.
+    _trafficTick = -1;
+    _namesTick = -1;
+    _pollTimer = Timer.periodic(const Duration(seconds: 1), (_) => _poll());
     _poll(); // first sample immediately
   }
 
   void _stopPolling() {
     _pollEpoch++;
+    _trafficInFlight.clear();
     _pollTimer?.cancel();
     _pollTimer = null;
   }
@@ -1365,22 +1482,20 @@ class AppState extends ChangeNotifier {
       if (raw.isNotEmpty) {
         final w = jsonDecode(raw);
         if (w is Map && w['status'] == 200) {
-          final body = (w['body'] as String?) ?? '';
-          paths = PathStat.listFromStatus(body);
-          lanesLive = LaneView.listFromStatus(body);
-          try {
-            final m = jsonDecode(body);
-            if (m is Map) {
-              activeNow = m['active'] as String?;
-              waitingForExit = m['waiting'] is Map;
-              if (m['stats'] is Map) {
-                s = StatsSnapshot.tryDecode(jsonEncode(m['stats']));
-              }
-            }
-          } catch (_) {}
+          final status = TunnelStatus.tryDecode(w['body'] as String);
+          if (status != null) {
+            paths = status.paths;
+            lanesLive = status.lanes;
+            activeNow = status.active;
+            waitingForExit = status.waiting;
+            s = status.stats;
+          }
         }
       }
     } catch (_) {}
+
+    // Time the counters, not the slower ledger and name queries below.
+    final sampledAt = DateTime.now();
 
     // The day's ledger (hosts, hours, direct vs proxy) every fourth poll; a
     // multi-day span (7 / 30 days of detail) is heavier to build and to read,
@@ -1409,7 +1524,7 @@ class AppState extends ChangeNotifier {
       return;
     }
 
-    final now = DateTime.now();
+    final beforeUp = totalBytesUp, beforeDown = totalBytesDown;
     // Fold the snapshot into the running totals. A counter below the last
     // reading is a fresh client in the core (an exit move through /switch),
     // whose value is what it has counted so far -- not a counter running
@@ -1424,30 +1539,29 @@ class AppState extends ChangeNotifier {
     }
     _lastActive = activeNow ?? _lastActive;
     if (_lastSample != null) {
-      final dt = now.difference(_lastSample!).inMilliseconds / 1000.0;
+      final dt = sampledAt.difference(_lastSample!).inMilliseconds / 1000.0;
       if (dt > 0.2) {
-        final dUp = _delta(s.bytesUp, _lastBytesUp).clamp(0, 1 << 40);
-        final dDown = _delta(s.bytesDown, _lastBytesDown).clamp(0, 1 << 40);
+        // Use the same reset/exit accounting as the cumulative counters.
+        final dUp = (totalBytesUp - beforeUp).clamp(0, 1 << 40);
+        final dDown = (totalBytesDown - beforeDown).clamp(0, 1 << 40);
         // smooth toward the new instant value rather than jumping
         final newUp = dUp * 8 / 1000 / dt;
         final newDown = dDown * 8 / 1000 / dt;
         upKbps = upKbps * 0.4 + newUp * 0.6;
         downKbps = downKbps * 0.4 + newDown * 0.6;
         speedHistory.add(
-          SpeedPoint(now.millisecondsSinceEpoch / 1000, downKbps, upKbps),
+          SpeedPoint(sampledAt.millisecondsSinceEpoch / 1000, downKbps, upKbps),
         );
         if (speedHistory.length > _historyMax) {
           speedHistory.removeRange(0, speedHistory.length - _historyMax);
         }
       }
     }
-    _lastBytesUp = s.bytesUp;
-    _lastBytesDown = s.bytesDown;
-    _lastSample = now;
+    _lastSample = sampledAt;
     stats = s;
-    lossHistory.add(LossSample(now, totalRecovered, totalDelivered));
+    lossHistory.add(LossSample(sampledAt, totalRecovered, totalDelivered));
     lossHistory.removeWhere(
-      (e) => now.difference(e.at) > const Duration(seconds: 61),
+      (e) => sampledAt.difference(e.at) > const Duration(seconds: 61),
     );
     notifyListeners();
   }
@@ -1475,8 +1589,9 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
   }
 
-  Future<void> _pollTraffic(int epoch) async {
+  Future<void> _pollTraffic(int epoch, {bool notify = false}) async {
     final days = trafficRangeDays;
+    if (!_foreground || !_trafficInFlight.add(days)) return;
     try {
       final raw = await YamabikoCore.tunnelControl(
         'GET',
@@ -1489,23 +1604,27 @@ class AppState extends ChangeNotifier {
         final snap = TrafficSnapshot.tryDecode((w['body'] as String?) ?? '');
         if (snap != null) {
           _trafficSpans[days] = snap;
-          notifyListeners();
+          // Periodic polls publish once at the end of the sample. A range
+          // selected by the user needs its own update only while visible.
+          if (notify && days == trafficRangeDays) notifyListeners();
         }
       }
-    } catch (_) {}
+    } catch (_) {
+      // Keep the last ledger for this span.
+    } finally {
+      if (epoch == _pollEpoch) _trafficInFlight.remove(days);
+    }
   }
 
   void setTrafficRangeDays(int v) {
     if (trafficRangeDays == v) return;
     trafficRangeDays = v;
     notifyListeners();
-    if (conn == ConnState.connected) unawaited(_pollTraffic(_pollEpoch));
+    if (isConnected) unawaited(_pollTraffic(_pollEpoch, notify: true));
   }
 
   void _resetMetrics() {
     lossHistory.clear();
-    _lastBytesUp = 0;
-    _lastBytesDown = 0;
     totals.reset();
     _lastSample = null;
     _lastActive = null;
@@ -1525,8 +1644,13 @@ class AppState extends ChangeNotifier {
     return e;
   }
 
+  @override
   void dispose() {
+    _probeQueue.clear();
+    _batchServers.clear();
+    _pumpProbes();
     _stopPolling();
+    _stopHop();
     super.dispose();
   }
 }
