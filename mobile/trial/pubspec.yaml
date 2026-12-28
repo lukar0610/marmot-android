@@ -1,7 +1,7 @@
 name: yamabiko_trial
 description: "yamabiko's proxy mode on a phone: a trial of the Go core."
 publish_to: 'none'
-version: 2.11.2+75
+version: 2.12.0+76
 
 environment:
   sdk: ^3.13.1
