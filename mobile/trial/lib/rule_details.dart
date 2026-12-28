@@ -176,7 +176,7 @@ class RuleDetailsBridge {
             return error ?? '规则已保存';
           }
         case 'rule.removeLane':
-          await s.removeLane(arg as String);
+          return await s.removeLane(arg as String);
         case 'rule.lane':
           final lane = (args[0] as String).trim().toLowerCase();
           final node = args[1] as String;

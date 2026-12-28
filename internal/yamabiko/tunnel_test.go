@@ -20,10 +20,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AFK-in-RL/tsubasa/netstack"
 	"github.com/AFK-in-RL/tsubasa/relay"
 	"github.com/AFK-in-RL/tsubasa/sizing"
 	"github.com/AFK-in-RL/yamabiko/internal/names"
-	"github.com/AFK-in-RL/yamabiko/internal/netstack"
 	"github.com/AFK-in-RL/yamabiko/internal/subscribe"
 )
 

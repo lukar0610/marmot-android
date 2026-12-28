@@ -7,7 +7,7 @@ import (
 	"net"
 	"net/netip"
 
-	"github.com/AFK-in-RL/yamabiko/internal/netstack"
+	"github.com/AFK-in-RL/tsubasa/netstack"
 	"github.com/AFK-in-RL/yamabiko/internal/traffic"
 )
 

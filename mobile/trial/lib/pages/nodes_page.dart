@@ -221,9 +221,7 @@ class _NodeRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final n = s.nodes[index];
     final active = index == s.activeIndex;
-    final tag = n.look.isNotEmpty
-        ? 'Chrome'
-        : (n.obfsPrefix == 'tls' ? 'TLS' : 'QUIC');
+    final tag = n.look.isNotEmpty ? 'Chrome' : 'UDP 伪装';
     final flag = nodeFlag(n.name);
     final latency = s.latency[n.server];
     return Dismissible(

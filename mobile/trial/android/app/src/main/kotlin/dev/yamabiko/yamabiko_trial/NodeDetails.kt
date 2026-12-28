@@ -261,8 +261,8 @@ private fun NodeForm(
                     Toggle(chrome) { chrome = it }
                 }
                 if (!chrome) {
-                    Label("伪装协议")
-                    Choices(mapOf("quic" to "QUIC", "tls" to "TLS", "none" to "关闭"), obfs) {
+                    Label("UDP 伪装")
+                    Choices(mapOf("quic" to "自动（推荐）", "none" to "关闭"), obfs) {
                         obfs = it
                     }
                 }

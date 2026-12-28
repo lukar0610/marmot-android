@@ -30,11 +30,7 @@ class NodeDetailsBridge {
           'sni': node.sni,
           'tun': node.tunAddr,
           'chrome': node.look.isNotEmpty,
-          'obfs': !node.obfs
-              ? 'none'
-              : node.obfsPrefix == 'tls'
-              ? 'tls'
-              : 'quic',
+          'obfs': node.obfs ? 'quic' : 'none',
           'paths': node.paths.clamp(1, 8),
         },
       },
@@ -113,7 +109,6 @@ class NodeDetailsBridge {
       password: password.isEmpty ? null : password,
       tunAddr: text('tun'),
       obfs: !chrome && obfs != 'none',
-      obfsPrefix: obfs == 'tls' ? 'tls' : 'none',
       paths: (data['paths'] as int).clamp(1, 8),
       hop: text('hop'),
       sni: chrome ? sni : '',

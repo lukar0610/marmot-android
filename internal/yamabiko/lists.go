@@ -252,6 +252,11 @@ func fetchList(ctx context.Context, client *http.Client, address, path string) (
 	if list, err = names.ParseList("the answer", body); err != nil {
 		return list, false, err
 	}
+	// A local placeholder can be empty. A successful HTTP response with no
+	// usable entries, however, must not wipe out a working cached list.
+	if len(list.Names)+len(list.Keywords)+len(list.Nets) == 0 {
+		return list, false, fmt.Errorf("the answer contains no usable rules")
+	}
 	if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, body) {
 		now := time.Now()
 		return list, false, os.Chtimes(path, now, now)
@@ -259,5 +264,5 @@ func fetchList(ctx context.Context, client *http.Client, address, path string) (
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return list, false, err
 	}
-	return list, true, writeFileAtomic(path, body, 0o644)
+	return list, true, conf.Replace(path, body, 0o644)
 }

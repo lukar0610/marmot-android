@@ -44,6 +44,17 @@ void main() {
       expect(back.obfsPrefix, src.obfsPrefix);
     });
 
+    test('plain upstream links stay plain and literal escapes survive', () {
+      final plain = NodeConfig.fromLink('tsubasa://pw@h:443#Plain')!;
+      expect(plain.obfs, isFalse);
+      expect(NodeConfig.fromLink(plain.toLink())!.obfs, isFalse);
+      expect(NodeConfig.fromJson({'obfs': true}).obfs, isTrue);
+      for (final name in ['A%2FB', '节点%AA', '50% #1']) {
+        final n = plain.copyWith(name: name);
+        expect(NodeConfig.fromLink(n.toLink())!.name, name);
+      }
+    });
+
     test('312 restores legacy transports and removes TCP-only SNI', () {
       for (final tp in ['tcp', 'auto']) {
         final saved = NodeConfig.fromJson({
@@ -134,7 +145,7 @@ void main() {
         hop: '15000-15999',
         paths: 4,
       );
-      expect(n.featureTags, ['QUIC 伪装', '4 路并发', '端口跳跃']);
+      expect(n.featureTags, ['UDP 伪装', '4 路并发', '端口跳跃']);
 
       const quiet = NodeConfig(
         name: 'n',
@@ -162,6 +173,43 @@ void main() {
       expect(cfg, contains('look = "quic"'));
       expect(cfg, contains('look-name = "www.example.org"'));
       expect(RegExp(r'\[obfs\]\nenabled = false').hasMatch(cfg), isTrue);
+    });
+
+    test(
+      '313 links preserve hello through storage, edits and port hopping',
+      () {
+        final parsed = NodeConfig.fromLink(
+          'tsubasa://pw@h:443?look=quic&sni=site.example&hello=browser#A',
+        )!;
+        final n = NodeConfig.fromJson(parsed.toJson()).copyWith(name: 'B');
+        expect(n.toLink(), contains('hello=browser'));
+        expect(
+          buildConfig(n, split: SplitMode.rule),
+          contains('hello=browser'),
+        );
+        final hopped = buildConfig(
+          n.copyWith(hop: '443-444'),
+          split: SplitMode.global,
+        );
+        expect('hello=browser'.allMatches(hopped), hasLength(2));
+        expect(hopped, contains('active = "B~1"'));
+        expect(hopped, contains('#B~2'));
+        final fixed = buildConfig(n, split: SplitMode.rule, exitPort: 8443);
+        expect(fixed, contains('@h:8443?'));
+        expect(fixed, contains('hello=browser'));
+        expect(fixed, contains('active = "B"'));
+        expect(n.copyWith(server: 'old:443').browserHello, isFalse);
+        expect(n.copyWith(look: '').toLink(), isNot(contains('hello=')));
+      },
+    );
+
+    test('313 lets the transport select the prefix for legacy links', () {
+      for (final kind in ['quic', 'tls', 'none']) {
+        final n = NodeConfig.fromLink('tsubasa://pw@h:443?obfs=$kind')!;
+        final cfg = buildConfig(n, split: SplitMode.rule);
+        expect(cfg, contains('[obfs]\nenabled = ${kind != 'none'}'));
+        expect(cfg, isNot(contains('prefix =')));
+      }
     });
 
     test('json round-trips', () {

@@ -339,7 +339,6 @@ target = 0.001
 harq = true
 [obfs]
 enabled = true
-prefix = "none"
 [streams]
 tcp = true
 udp = false
@@ -364,7 +363,7 @@ func TestAndroidLanesConfigValidates(t *testing.T) {
 	cfg := `
 password = "pw"
 verbose = true
-nodes = ["tsubasa://pw@203.0.113.45:15300?obfs=quic#NL", "tsubasa://q@203.0.113.7:15300?transport=tcp&obfs=tls&sni=a.example#JP"]
+nodes = ["tsubasa://pw@203.0.113.45:15300?obfs=quic#NL", "tsubasa://q@203.0.113.7:15300?obfs=tls#JP"]
 active = "NL"
 transport = "udp"
 tun-addr = "10.9.0.2/24"
@@ -379,7 +378,6 @@ target = 0.001
 harq = true
 [obfs]
 enabled = true
-prefix = "none"
 [streams]
 tcp = true
 udp = false
@@ -404,8 +402,12 @@ work = "JP"
 	if !pre.haveNode || pre.activeNode.Name != "NL" {
 		t.Fatalf("active node = %+v (have=%v), want NL", pre.activeNode, pre.haveNode)
 	}
-	if !pre.activeNodeBuild.Cfg.Obfs || pre.activeNodeBuild.Cfg.ObfsPrefix != "none" {
-		t.Fatalf("active node obfs = %v/%q, want on with prefix none", pre.activeNodeBuild.Cfg.Obfs, pre.activeNodeBuild.Cfg.ObfsPrefix)
+	if !pre.activeNodeBuild.Cfg.Obfs || pre.activeNodeBuild.Cfg.ObfsPrefix != "" {
+		t.Fatalf("active node obfs = %v/%q, want on with transport default", pre.activeNodeBuild.Cfg.Obfs, pre.activeNodeBuild.Cfg.ObfsPrefix)
+	}
+	// A legacy link must enable obfs but must not force its old prefix on UDP.
+	if got := shapeNode(pre.cfg, pre.nodes[1], nil).Cfg; !got.Obfs || got.ObfsPrefix != "" {
+		t.Fatalf("legacy lane did not select the UDP default: %v/%q", got.Obfs, got.ObfsPrefix)
 	}
 	lanes, err := lanesFromDoc(d)
 	if err != nil || lanes["work"] != "JP" {

@@ -964,7 +964,13 @@ class _LanesView extends StatelessWidget {
                         node: s.lanes[names[i]] ?? '',
                         live: live[names[i]],
                         onTap: () => _pickNode(context, names[i]),
-                        onDelete: () => s.removeLane(names[i]),
+                        onDelete: () async {
+                          final error = await s.removeLane(names[i]);
+                          if (error != null && context.mounted) {
+                            ScaffoldMessenger.of(context)
+                                .showSnackBar(SnackBar(content: Text(error)));
+                          }
+                        },
                       ),
                     ],
                   ],

@@ -25,6 +25,8 @@ type flow struct {
 	given [][]byte
 }
 
+func (*flow) ChangeSettings(string) {}
+
 func (f *flow) WritePacket(p []byte) {
 	f.mu.Lock()
 	f.given = append(f.given, append([]byte(nil), p...))

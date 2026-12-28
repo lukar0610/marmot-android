@@ -36,7 +36,8 @@ class NodeConfig {
   final String tunAddr; // 内网地址, "" = leave to the core's default
   final int mtu; // 0 = leave to the core's default
   final bool obfs; // 伪装协议 on
-  final String obfsPrefix; // 'none' (QUIC) | 'tls'
+  // Legacy link spelling only; 313 selects the wire default.
+  final String obfsPrefix;
   final int paths; // 多路径并发
   // The system adapter in 312 supports only UDP. The old tcp and auto
   // settings are deliberately ignored when restoring saved nodes.
@@ -48,6 +49,7 @@ class NodeConfig {
   final int hopInterval; // 端口跳跃 interval in seconds
   final bool fec; // FEC on
   final String sni; // 握手域名 (SNI), "" = none
+  final bool browserHello; // 313 capability advertised in the node link.
   final String look; // 握手伪装（Chrome）: '' 关 | 'quic'（UDP 上）
 
   const NodeConfig({
@@ -67,6 +69,7 @@ class NodeConfig {
     this.fec = true,
     this.sni = '',
     this.look = '',
+    this.browserHello = false,
   });
 
   /// The small tags under the name on the run page.
@@ -74,7 +77,7 @@ class NodeConfig {
     final t = <String>[];
     if (look.isNotEmpty) t.add('Chrome 握手');
     if (look.isEmpty && obfs) {
-      t.add(obfsPrefix == 'tls' ? 'TLS 伪装' : 'QUIC 伪装');
+      t.add('UDP 伪装');
     }
     if (paths > 1) t.add('$paths 路并发');
     if (hop.isNotEmpty && !needsNodeSpec) t.add('端口跳跃');
@@ -133,8 +136,9 @@ class NodeConfig {
     if (also.isNotEmpty &&
         (via.isNotEmpty || !also.split(',').every(_validWay)))
       return null;
-    final obfsRaw = (q['obfs'] ?? (look.isEmpty ? 'quic' : 'none'))
-        .toLowerCase();
+    // Upstream omits obfs entirely when disabled. The manual form's
+    // default must not silently change what a subscription requested.
+    final obfsRaw = (q['obfs'] ?? '').trim().toLowerCase();
     final host = u.host.contains(':') ? '[${u.host}]' : u.host;
 
     return NodeConfig(
@@ -143,6 +147,7 @@ class NodeConfig {
       password: pw,
       obfs:
           look.isEmpty &&
+          obfsRaw.isNotEmpty &&
           !(obfsRaw == 'none' ||
               obfsRaw == 'off' ||
               obfsRaw == 'false' ||
@@ -155,6 +160,7 @@ class NodeConfig {
       fec: (q['fec'] ?? 'true').toLowerCase() != 'false',
       sni: look.isEmpty ? '' : sni,
       look: look,
+      browserHello: look.isNotEmpty && q['hello']?.toLowerCase() == 'browser',
       tunAddr: (q['ip'] ?? q['tun'] ?? q['tunAddr'] ?? '').trim(),
     );
   }
@@ -169,6 +175,7 @@ class NodeConfig {
     final q = <String, String>{};
     if (look.isNotEmpty) {
       q['look'] = look;
+      if (browserHello) q['hello'] = 'browser';
     } else {
       q['obfs'] = obfs ? (obfsPrefix == 'tls' ? 'tls' : 'quic') : 'none';
     }
@@ -185,7 +192,9 @@ class NodeConfig {
       host: host,
       port: port,
       queryParameters: q.isEmpty ? null : q,
-      fragment: name,
+      // Uri accepts pre-escaped fragments. Encode literal % sequences so
+      // the core reads exactly the same name as the active selection.
+      fragment: Uri.encodeComponent(name),
     ).toString();
   }
 
@@ -207,6 +216,7 @@ class NodeConfig {
     'fec': fec,
     'sni': sni,
     'look': look,
+    if (browserHello) 'browserHello': true,
   };
 
   factory NodeConfig.fromJson(Map<String, dynamic> j) => NodeConfig(
@@ -228,6 +238,7 @@ class NodeConfig {
         ? ''
         : j['sni'] as String? ?? '',
     look: _mobileLook(j['look'] as String?),
+    browserHello: j['browserHello'] == true,
   );
 
   NodeConfig copyWith({
@@ -247,6 +258,7 @@ class NodeConfig {
     bool? fec,
     String? sni,
     String? look,
+    bool? browserHello,
   }) => NodeConfig(
     name: name ?? this.name,
     server: server ?? this.server,
@@ -264,6 +276,11 @@ class NodeConfig {
     fec: fec ?? this.fec,
     sni: sni ?? this.sni,
     look: look ?? this.look,
+    // A different server may still be running an older version.
+    browserHello:
+        (look ?? this.look).isNotEmpty &&
+        (browserHello ??
+            (this.browserHello && (server == null || server == this.server))),
   );
 }
 

@@ -112,6 +112,11 @@ class YamabikoVpnService : VpnService() {
     private fun startTunnel(config: String) {
         val state = File(filesDir, "yamabiko-state").apply { mkdirs() }
         val flow = object : mobile.PacketFlow {
+            // Android always uses a selected exit and route.split = "client".
+            // Keep the full adapter even during an outage; mesh-only routes
+            // must not let other applications bypass the VPN on disconnect.
+            override fun changeSettings(settings: String) = Unit
+
             override fun writePacket(packet: ByteArray) {
                 val o = out ?: return
                 synchronized(writeLock) {
@@ -123,6 +128,8 @@ class YamabikoVpnService : VpnService() {
             }
         }
         val settingsJson = try {
+            // A cold Quick Settings launch does not attach the Flutter plugin.
+            mobile.Mobile.setDataDir(filesDir.absolutePath)
             mobile.Mobile.startTunnel(config, state.path, flow)
         } catch (t: Throwable) {
             Log.w(TAG, "startTunnel failed", t)

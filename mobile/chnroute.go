@@ -27,7 +27,8 @@ import (
 )
 
 const (
-	bookFile = "chnroute.txt"
+	bookFile       = "chnroute.txt"
+	minBookEntries = 1000
 	// The iOS client tries the CDN first and falls back to GitHub raw.
 	jsdelivrCNURL = "https://cdn.jsdelivr.net/gh/Loyalsoldier/geoip@release/text/cn.txt"
 	githubCNURL   = "https://raw.githubusercontent.com/Loyalsoldier/geoip/release/text/cn.txt"
@@ -35,6 +36,9 @@ const (
 )
 
 var bookURLs = []string{jsdelivrCNURL, githubCNURL}
+
+// Serialize cache loads with atomic replacements, including cold tile starts.
+var bookIO sync.Mutex
 
 var book struct {
 	sync.Mutex
@@ -50,6 +54,8 @@ func init() {
 // SetDataDir tells the core where the app's private files are, so a list
 // refreshed by UpdateChnroute is reused after a restart.
 func SetDataDir(dir string) {
+	bookIO.Lock()
+	defer bookIO.Unlock()
 	path := filepath.Join(dir, bookFile)
 	book.Lock()
 	book.path = path
@@ -72,12 +78,14 @@ func ChnrouteInfo() string {
 
 // UpdateChnroute fetches Loyalsoldier/geoip's cn.txt and replaces the rule
 // book with its IPv4 entries. The new list is saved (when SetDataDir was
-// called) and takes effect for the next direct dial.
+// called) and takes effect on the next tunnel start.
 func UpdateChnroute() error {
 	cidrs, err := fetchChinaCIDRs()
 	if err != nil {
 		return err
 	}
+	bookIO.Lock()
+	defer bookIO.Unlock()
 	date := time.Now().UTC().Format("2006-01-02")
 	book.Lock()
 	path := book.path
@@ -116,6 +124,7 @@ func readBook(path string) (string, []string, bool) {
 		return "", nil, false
 	}
 	var date string
+	seen := make(map[netip.Prefix]bool)
 	var cidrs []string
 	for _, l := range strings.Split(string(data), "\n") {
 		l = strings.TrimSpace(l)
@@ -128,9 +137,17 @@ func readBook(path string) (string, []string, bool) {
 			}
 			continue
 		}
-		cidrs = append(cidrs, l)
+		p, err := netip.ParsePrefix(l)
+		if err != nil || !p.Addr().Is4() || p.Bits() == 0 {
+			return "", nil, false
+		}
+		p = p.Masked()
+		if !seen[p] {
+			seen[p] = true
+			cidrs = append(cidrs, p.String())
+		}
 	}
-	if len(cidrs) < 1000 {
+	if len(cidrs) < minBookEntries {
 		return "", nil, false
 	}
 	return date, cidrs, true
@@ -172,8 +189,8 @@ func fetchCNURL(client *http.Client, url string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(cidrs) == 0 {
-		return nil, errors.New("cn.txt listed no China IPv4 ranges")
+	if len(cidrs) < minBookEntries {
+		return nil, fmt.Errorf("cn.txt has only %d IPv4 ranges; incomplete rule book", len(cidrs))
 	}
 	return cidrs, nil
 }
@@ -202,6 +219,10 @@ func parseCNTxt(r io.Reader) ([]string, error) {
 		if !p.IsValid() || !p.Addr().Is4() {
 			continue
 		}
+		if p.Bits() == 0 {
+			return nil, errors.New("cn.txt contains a default route")
+		}
+		p = p.Masked()
 		key := p.String()
 		if seen[key] {
 			continue

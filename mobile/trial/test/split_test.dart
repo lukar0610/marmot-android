@@ -225,6 +225,30 @@ void main() {
       expect(t, contains('obfs=tls'));
     });
 
+    test(
+      'global mode ignores saved rules and lanes without disabling hops',
+      () {
+        final hop = n.copyWith(hop: '15000-15001');
+        final t = buildConfig(
+          hop,
+          split: SplitMode.global,
+          nameRules: [
+            NameRule('cidr', '0.0.0.0/0', 'direct'),
+            NameRule('suffix', 'example.org', 'work'),
+          ],
+          lanes: {'work': 'JP'},
+          nodes: [
+            hop,
+            n.copyWith(name: 'JP'),
+          ],
+        );
+        expect(t, contains('china-direct = false'));
+        expect(t, isNot(contains('rules =')));
+        expect(t, isNot(contains('[lanes]')));
+        expect(t, contains('HK~1='));
+      },
+    );
+
     test('lanes without nodes leave the exits config as it was', () {
       final t = buildConfig(n, split: SplitMode.rule, lanes: {'work': 'JP'});
       expect(t, contains('exits = ['));

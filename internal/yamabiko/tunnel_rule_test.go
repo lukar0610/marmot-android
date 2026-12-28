@@ -4,11 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/AFK-in-RL/tsubasa/relay"
 	"github.com/AFK-in-RL/tsubasa/sizing"
+	"github.com/AFK-in-RL/yamabiko/internal/names"
 )
 
 // directCounts is what the tunnel's own outbound stack has dialled so far:
@@ -106,5 +112,86 @@ auto = false
 	}
 	if err := r.stop(); err != nil {
 		t.Fatalf("told to stop, the tunnel returned %v", err)
+	}
+}
+
+func TestEmptyListDownloadKeepsPreviousRules(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "list.txt")
+	const good = "example.org\n"
+	if err := os.WriteFile(path, []byte(good), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{"", "payload:\n", "# pending\n", "IP-CIDR6,2001:db8::/32\n"} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(body))
+		}))
+		_, fresh, err := fetchList(t.Context(), server.Client(), server.URL, path)
+		server.Close()
+		if err == nil || fresh {
+			t.Fatalf("accepted empty response %q", body)
+		}
+		if got, err := os.ReadFile(path); err != nil || string(got) != good {
+			t.Fatalf("cached list changed: %q, %v", got, err)
+		}
+	}
+}
+
+func TestPhoneBookOnlyReplacesDomesticChinaAndKeepsTunnelDNS(t *testing.T) {
+	for _, tc := range []struct {
+		route    string
+		wantBook bool
+	}{
+		{"china-direct = true", true}, {`domestic = "cn"`, true},
+		{"china-direct = false", false}, {`domestic = "jp"`, false},
+	} {
+		d := mustDoc(t, "dns = [\"192.0.2.53\"]\n[route]\n"+tc.route+"\n")
+		called := false
+		s, err := names.NewSet(domesticCIDRs(d, func() []string {
+			called = true
+			return []string{"192.0.2.0/24"}
+		}))
+		if err != nil || called != tc.wantBook || s.Contains(netip.MustParseAddr("192.0.2.7")) != tc.wantBook || s.Contains(netip.MustParseAddr("192.0.2.53")) {
+			t.Errorf("%s: unexpected routes (book read: %v, err: %v)", tc.route, called, err)
+		}
+	}
+}
+
+// The Android client stores IPs as route rules. They must pass through
+// splitRules, not just parse in isolation via names.Rules.Add.
+func TestAndroidManualIPWithEmptyPackAndStructuredNode(t *testing.T) {
+	t.Setenv("TSUBASA_PASSWORD", "")
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "greatfire.txt"), []byte("payload:\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	d := mustDoc(t, `
+password = "pw"
+nodes = ["tsubasa://pw@192.0.2.1:443?look=quic&hello=browser&sni=site.example#A%252FB"]
+active = "A%2FB"
+transport = "udp"
+tun-addr = "10.9.0.2/24"
+look = "quic"
+look-name = "site.example"
+[obfs]
+enabled = false
+[route]
+china-direct = true
+split = "client"
+ipv6 = "block"
+rules = ["cidr,198.51.100.7/32,direct", "list,greatfire.txt,proxy"]
+`)
+	pre, err := prepare(d, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pre.haveNode || pre.activeNode.Name != "A%2FB" || !pre.activeNodeBuild.Cfg.TwoKeys {
+		t.Fatal("lost active node or browser hello")
+	}
+	if _, err := nameRules(d, filepath.Join(dir, "yamabiko.toml")); err != nil {
+		t.Fatal(err)
+	}
+	addrRules, _ := splitRules(d.Strs("route.rules"))
+	if len(addrRules) != 1 || addrRules[0] != "cidr,198.51.100.7/32,direct" {
+		t.Fatalf("manual rules: %v", addrRules)
 	}
 }

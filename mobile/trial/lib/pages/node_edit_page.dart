@@ -26,7 +26,7 @@ class _NodeEditPageState extends State<NodeEditPage> {
   late final TextEditingController _sni;
   late final TextEditingController _tun;
 
-  String _obfs = 'quic'; // quic | tls | none
+  String _obfs = 'quic'; // quic (automatic) | none
   String _look = ''; // '' | chrome — 握手伪装 (Chrome QUIC handshake)
   int _paths = 4;
   bool _advOpen = false;
@@ -45,7 +45,7 @@ class _NodeEditPageState extends State<NodeEditPage> {
     _sni = TextEditingController(text: ex?.sni ?? '');
     _tun = TextEditingController(text: ex?.tunAddr ?? '');
     if (ex != null) {
-      _obfs = !ex.obfs ? 'none' : (ex.obfsPrefix == 'tls' ? 'tls' : 'quic');
+      _obfs = ex.obfs ? 'quic' : 'none';
       _look = ex.look.isNotEmpty ? 'chrome' : '';
       _paths = ex.paths.clamp(1, 8);
     }
@@ -95,7 +95,6 @@ class _NodeEditPageState extends State<NodeEditPage> {
       password: pw,
       tunAddr: _tun.text.trim(),
       obfs: _look.isEmpty && _obfs != 'none',
-      obfsPrefix: _obfs == 'tls' ? 'tls' : 'none',
       paths: _paths,
       hop: hop,
       sni: _look.isEmpty ? '' : sni,
@@ -260,10 +259,10 @@ class _NodeEditPageState extends State<NodeEditPage> {
                   if (_look.isEmpty) ...[
                     _choiceRow(
                       context,
-                      '伪装协议',
+                      'UDP 伪装',
                       _obfsLabel,
-                      const ['quic', 'tls', 'none'],
-                      const ['QUIC（推荐）', 'TLS', '关闭'],
+                      const ['quic', 'none'],
+                      const ['自动（推荐）', '关闭'],
                       (v) => setState(() => _obfs = v),
                       _obfs,
                     ),
@@ -356,8 +355,7 @@ class _NodeEditPageState extends State<NodeEditPage> {
 
   String get _lookLabel => _look == '' ? '关闭' : 'Chrome 握手';
 
-  String get _obfsLabel =>
-      _obfs == 'quic' ? 'QUIC（推荐）' : (_obfs == 'tls' ? 'TLS' : '关闭');
+  String get _obfsLabel => _obfs == 'quic' ? '自动（推荐）' : '关闭';
 
   Widget _stepBtn(IconData icon, VoidCallback onTap) {
     return InkWell(

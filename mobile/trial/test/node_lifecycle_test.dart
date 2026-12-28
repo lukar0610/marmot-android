@@ -83,6 +83,9 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       state.nodes = [];
       state.activeIndex = 0;
+      state.split = SplitMode.rule;
+      state.nameRules = [];
+      state.lanes = {};
       state.perAppMode = 'off';
       state.perApp = [];
     });
@@ -132,6 +135,32 @@ void main() {
         expect(state.nodes, [a]);
       },
     );
+
+    test('lanes follow edits and cannot leave a dangling rule', () async {
+      await state.addNode(a);
+      await state.addNode(b);
+      await state.setLane('work', 'A');
+      expect(await state.moveLane('work', 'B'), isEmpty);
+      await state.updateNode(1, b.copyWith(name: 'Office'));
+      expect(state.lanes['work'], 'Office');
+      await state.setNameRules([NameRule('domain', 'test.example', 'work')]);
+      expect(await state.removeLane('work'), isNotNull);
+      expect(state.lanes['work'], 'Office');
+      await state.setNameRules([]);
+      expect(await state.removeLane('work'), isNull);
+      expect(state.lanes, isEmpty);
+    });
+
+    test('global mode saves lane choices without touching the VPN', () async {
+      await state.addNode(a);
+      await state.addNode(b);
+      state.split = SplitMode.global;
+      state.conn = ConnState.connected;
+      await state.setLane('work', 'A');
+      expect(await state.moveLane('work', 'B'), isEmpty);
+      expect(state.lanes['work'], 'B');
+      expect(state.conn, ConnState.connected);
+    });
 
     test('a late stopped poll cannot stop the replacement VPN', () async {
       final old = Completer<bool>();

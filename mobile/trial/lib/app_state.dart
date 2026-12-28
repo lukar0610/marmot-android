@@ -10,15 +10,16 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' show Random;
+import 'dart:typed_data' show BytesBuilder;
 
 import 'package:flutter/foundation.dart';
-import 'package:crypto/crypto.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:yamabiko_core/yamabiko_core.dart';
 
 import 'config.dart';
 import 'custom_rule_sets.dart';
 import 'models.dart';
+import 'rules_pack.dart';
 import 'subscription.dart';
 import 'theme.dart';
 import 'update.dart';
@@ -170,10 +171,7 @@ class AppState extends ChangeNotifier {
     format: RuleFormat.clash,
     filesDir: YamabikoCore.filesDir,
     notify: notifyListeners,
-    onChanged: () async {
-      await _syncPackRules();
-      if (isConnected) await restart();
-    },
+    onChanged: () => _syncPackRules(contentsChanged: true),
   );
   Map<String, String> lanes = {}; // lane name → node name
   String subUrl = '';
@@ -469,7 +467,7 @@ class AppState extends ChangeNotifier {
     final tries =
         node.hopRange == null ||
             node.needsNodeSpec ||
-            lanes.isNotEmpty ||
+            (split == SplitMode.rule && lanes.isNotEmpty) ||
             batterySaver
         ? 1
         : 2;
@@ -586,10 +584,23 @@ class AppState extends ChangeNotifier {
 
   Future<void> updateNode(int index, NodeConfig n) async {
     if (index < 0 || index >= nodes.length) return;
+    final oldName = nodes[index].name;
+    final usedByLane = lanes.containsValue(oldName);
     nodes[index] = n;
+    // Lanes refer to display names. Only retarget an unambiguous rename.
+    if (usedByLane &&
+        oldName != n.name &&
+        !nodes.any((e) => e.name == oldName)) {
+      lanes = lanes.map(
+        (lane, target) => MapEntry(lane, target == oldName ? n.name : target),
+      );
+    }
     await _persist();
     notifyListeners();
-    if (index == activeIndex && conn == ConnState.connected) restart();
+    if (isConnected &&
+        (index == activeIndex || (usedByLane && split == SplitMode.rule))) {
+      await restart();
+    }
   }
 
   // Moving a row is not a node switch: keep the selected object, including
@@ -871,7 +882,7 @@ class AppState extends ChangeNotifier {
     nameRules = rules;
     await _persist();
     notifyListeners();
-    if (conn == ConnState.connected) restart();
+    if (split == SplitMode.rule && isConnected) await restart();
   }
 
   // ---- 规则包（10 个域名列表，自动下载，每天检查更新） ----
@@ -897,45 +908,24 @@ class AppState extends ChangeNotifier {
       final dir = await YamabikoCore.filesDir();
       if (dir.isEmpty) return '取不到应用目录';
       final folder = Directory('$dir/lists');
-      await folder.create(recursive: true);
       final client = HttpClient()
         ..connectionTimeout = const Duration(seconds: 15)
         ..userAgent = 'yamabiko';
       try {
-        final mRaw = await _packFetch(client, '$rulesPackBase/manifest.json');
-        final m = jsonDecode(utf8.decode(mRaw));
-        if (m is! Map) return '规则包清单格式不对';
-        final lists = m['lists'] is List ? m['lists'] as List : const [];
-        final counts = <String, int>{};
-        for (final e in lists) {
-          if (e is! Map) continue;
-          final file = '${e['file'] ?? ''}';
-          final sha = '${e['sha256'] ?? ''}';
-          if (file.isEmpty || sha.isEmpty) continue;
-          counts[file] = (e['count'] as num?)?.toInt() ?? 0;
-          final f = File('${folder.path}/$file');
-          if (f.existsSync() && _shaOf(f) == sha) continue;
-          try {
-            final bytes = await _packFetch(client, '$rulesPackBase/$file');
-            if (bytes.isEmpty) continue;
-            if (sha256.convert(bytes).toString() != sha) continue;
-            final tmp = File('${f.path}.tmp');
-            await tmp.writeAsBytes(bytes, flush: true);
-            await tmp.rename(f.path);
-          } catch (_) {
-            // One list failing keeps the old copy; next refresh picks it up.
-          }
-        }
-        rulesPackVersion = '${m['version'] ?? ''}';
-        if (counts.isNotEmpty) rulesPackCounts = counts;
-        await _syncPackRules();
+        final pack = await installRulesPack(
+          folder,
+          (file) => _packFetch(client, '$rulesPackBase/$file'),
+        );
+        await _syncPackRules(contentsChanged: pack.changed);
         final sp = await SharedPreferences.getInstance();
+        await sp.setString('rulesPackVersion', pack.version);
+        await sp.setString('rulesPackCounts', jsonEncode(pack.counts));
         await sp.setInt(
           'rulesPackCheckedAt',
           DateTime.now().millisecondsSinceEpoch,
         );
-        await sp.setString('rulesPackVersion', rulesPackVersion);
-        await sp.setString('rulesPackCounts', jsonEncode(rulesPackCounts));
+        rulesPackVersion = pack.version;
+        rulesPackCounts = pack.counts;
         return '';
       } finally {
         client.close(force: true);
@@ -954,28 +944,22 @@ class AppState extends ChangeNotifier {
         .timeout(const Duration(seconds: 20));
     final resp = await req.close().timeout(const Duration(seconds: 30));
     if (resp.statusCode != 200) {
-      await resp.drain<void>();
       throw HttpException('HTTP ${resp.statusCode}');
     }
-    final out = <int>[];
+    final limit = url.endsWith('/manifest.json') ? 1 << 20 : 32 << 20;
+    final out = BytesBuilder(copy: false);
     await for (final chunk in resp.timeout(const Duration(seconds: 60))) {
-      out.addAll(chunk);
+      if (out.length + chunk.length > limit)
+        throw const FormatException('规则包文件过大');
+      out.add(chunk);
     }
-    return out;
-  }
-
-  static String _shaOf(File f) {
-    try {
-      return sha256.convert(f.readAsBytesSync()).toString();
-    } catch (_) {
-      return '';
-    }
+    return out.takeBytes();
   }
 
   /// Makes the list rules match the pack: one `list,<path>,<verdict>` per
   /// list on disk, in [kRuleLists] order (later wins), keeping the
   /// hand-written rules as they are. Writes nothing when already right.
-  Future<void> _syncPackRules() async {
+  Future<void> _syncPackRules({bool contentsChanged = false}) async {
     final dir = await YamabikoCore.filesDir();
     if (dir.isEmpty) return;
     final manual = [
@@ -1003,8 +987,12 @@ class AppState extends ChangeNotifier {
         }
       }
     }
-    if (same) return;
-    await setNameRules(next);
+    if (!same) {
+      await setNameRules(next);
+    } else if (contentsChanged && split == SplitMode.rule && isConnected) {
+      // The core reads local lists at startup, even when the paths stay put.
+      await restart();
+    }
   }
 
   /// The pack is checked at most once a day, quietly, when the app opens.
@@ -1042,21 +1030,31 @@ class AppState extends ChangeNotifier {
     lanes = {...lanes, lane: node};
     await _persist();
     notifyListeners();
-    if (conn == ConnState.connected) restart();
+    if (split == SplitMode.rule && isConnected) await restart();
   }
 
-  Future<void> removeLane(String lane) async {
-    if (!lanes.containsKey(lane)) return;
+  Future<String?> removeLane(String lane) async {
+    if (!lanes.containsKey(lane)) return null;
+    if (nameRules.any((rule) => rule.verdict == lane)) {
+      return '仍有分流规则使用通道 $lane，请先修改或删除对应规则';
+    }
     lanes = {...lanes}..remove(lane);
     await _persist();
     notifyListeners();
-    if (conn == ConnState.connected) restart();
+    if (split == SplitMode.rule && isConnected) await restart();
+    return null;
   }
 
   /// POST /switch?exit=NODE&lane=LANE — moves one lane to another node while
   /// the tunnel runs (the new node is reached beside the one in use). Returns
-  /// "" on success, else the reason. The lane's choice is kept either way.
+  /// "" on success, else the reason. Only rule mode has live lanes.
   Future<String> moveLane(String lane, String node) async {
+    if (!lanes.containsKey(lane)) return '通道不存在';
+    if (!nodes.any((n) => n.name == node)) return '节点不存在';
+    if (!isConnected || split != SplitMode.rule) {
+      await setLane(lane, node);
+      return '';
+    }
     final raw = await YamabikoCore.tunnelControl(
       'POST',
       '/switch?exit=${Uri.encodeQueryComponent(node)}&lane=${Uri.encodeQueryComponent(lane)}',
@@ -1211,7 +1209,8 @@ class AppState extends ChangeNotifier {
     if (batterySaver) return;
     // With lanes the config lists the nodes themselves (the exits' spread is
     // not there to switch between), so there is nothing to hop over.
-    if (lanes.isNotEmpty || node.needsNodeSpec) return;
+    if ((split == SplitMode.rule && lanes.isNotEmpty) || node.needsNodeSpec)
+      return;
     _hopNames = hopExitNames(node);
     _hopIndex = 0;
     if (_hopNames.length < 2) return;
