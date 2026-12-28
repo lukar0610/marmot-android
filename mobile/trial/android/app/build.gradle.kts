@@ -61,13 +61,13 @@ dependencies {
     implementation("androidx.compose.material3:material3:1.5.0")
     implementation("androidx.compose.material:material-icons-core:1.7.8")
     implementation("io.github.itoseo:coui:17.0.2")
-    // Keep the MaterialKolor utilities ABI shared by miuix and Mochi, and
-    // the Backdrop ABI used internally by Mochi.
+    // Keep the MaterialKolor utilities ABI shared by miuix and Mochi.
     implementation("top.yukonga.miuix.kmp:miuix-ui:0.9.3")
     implementation("io.github.feice11:mochi-compose:0.6.6")
-    implementation("io.github.kyant0:backdrop:1.0.6")
     implementation("com.materialkolor:material-kolor:4.1.1")
     implementation("sh.calvin.reorderable:reorderable:3.1.0")
+
+    testImplementation("junit:junit:4.13.2")
 
     // The Go core AAR. The yamabiko_core plugin compiles against it with
     // compileOnly (a library module cannot package a local .aar into itself),

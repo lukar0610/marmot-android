@@ -20,11 +20,10 @@ import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import com.kyant.backdrop.drawBackdrop
-import com.kyant.backdrop.effects.blur
-import com.kyant.backdrop.effects.lens
+import dev.liquiddroid.portable.RuneBackdrop
+import dev.liquiddroid.portable.rememberRuneBackdrop
+import dev.liquiddroid.portable.runeGlass
+import dev.liquiddroid.portable.runeSource
 import kotlinx.collections.immutable.toImmutableList
 import ui.feice.mochi.basic.MochiTabBar
 import ui.feice.mochi.basic.MochiTabBarDefaults
@@ -89,30 +88,9 @@ internal fun MarmotShell(p: Panel, send: Send) {
         val colors = MaterialTheme.colorScheme
         val glass = LocalGlass.current
         val route = p.text("route")
-        val backdrop = rememberLayerBackdrop()
-        val pageBackground =
-            when (skin) {
-                Skin.Hyper,
-                Skin.ColorOS -> colors.surfaceContainerLow
-                else -> colors.surface
-            }
-        val brush =
-            Brush.linearGradient(
-                when {
-                    glass ->
-                        listOf(colors.primaryContainer, colors.surface, colors.tertiaryContainer)
-                    else -> listOf(pageBackground, pageBackground)
-                }
-            )
+        val tabBackdrop = if (glass && route.isEmpty()) rememberRuneBackdrop() else null
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-            Column(
-                Modifier.fillMaxSize()
-                    .then(if (glass) Modifier.layerBackdrop(backdrop) else Modifier)
-                    .background(brush)
-                    .statusBarsPadding()
-                    .displayCutoutPadding(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
+            PageLayer(tabBackdrop) {
                 Column(Modifier.widthIn(max = 720.dp).fillMaxSize().padding(horizontal = 16.dp)) {
                     Row(
                         Modifier.fillMaxWidth().padding(vertical = 12.dp),
@@ -223,18 +201,14 @@ internal fun MarmotShell(p: Panel, send: Send) {
                     // Keep the glass behind the moving indicator; clipping the bar itself
                     // would cut off the elastic overshoot at the ends of a drag.
                     if (glass) {
-                        val blurSize = p.factor("blur")
-                        val tint = colors.surfaceContainerHigh.copy(alpha = .64f)
                         Spacer(
                             Modifier.matchParentSize()
-                                .drawBackdrop(
-                                    backdrop = backdrop,
-                                    shape = { RoundedCornerShape(50) },
-                                    effects = {
-                                        blur(blurSize.dp.toPx())
-                                        lens(14.dp.toPx(), 22.dp.toPx())
-                                    },
-                                    onDrawSurface = { drawRect(tint) },
+                                .runeGlass(
+                                    backdrop = tabBackdrop,
+                                    shape = RoundedCornerShape(50),
+                                    tint = colors.surfaceContainerHigh.copy(alpha = .64f),
+                                    fallback = colors.surfaceContainerHigh,
+                                    blur = p.factor("blur").dp,
                                 )
                         )
                     }
@@ -244,6 +218,41 @@ internal fun MarmotShell(p: Panel, send: Send) {
                     }
                 }
             }
+        }
+    }
+}
+
+// Cards sample only the gradient. The floating tabs sample the whole scrolling page,
+// including the cards. Each lens stays outside the source it reads, even during transitions.
+@Composable
+private fun PageLayer(tabBackdrop: RuneBackdrop?, content: @Composable ColumnScope.() -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val glass = LocalGlass.current
+    val cardBackdrop = if (glass) rememberRuneBackdrop() else null
+    val page = Modifier.fillMaxSize()
+    Box(if (tabBackdrop != null) page.runeSource(tabBackdrop) else page) {
+        val background = Modifier.matchParentSize()
+        if (cardBackdrop != null) {
+            val gradient =
+                Brush.linearGradient(
+                    listOf(colors.primaryContainer, colors.surface, colors.tertiaryContainer)
+                )
+            Spacer(background.runeSource(cardBackdrop).background(gradient))
+        } else {
+            val color =
+                when (LocalSkin.current) {
+                    Skin.Hyper,
+                    Skin.ColorOS -> colors.surfaceContainerLow
+                    Skin.Material -> colors.surface
+                }
+            Spacer(background.background(color))
+        }
+        CompositionLocalProvider(LocalCardBackdrop provides cardBackdrop) {
+            Column(
+                page.statusBarsPadding().displayCutoutPadding(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                content = content,
+            )
         }
     }
 }
@@ -268,7 +277,7 @@ private fun BottomTabs(tab: Int, select: (Int) -> Unit) {
         shadows = MochiTheme.shadows,
     ) {
         // Mochi handles tap, horizontal scrubbing, haptics and release as one gesture.
-        // The outer box owns system insets and the adjustable Kyant glass layer.
+        // The outer box owns system insets and the LiquidDroid glass layer.
         MochiTabBar(
             selectedIndex = tab,
             onSelect = select,

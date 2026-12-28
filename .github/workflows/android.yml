@@ -99,3 +99,7 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-audio -no-boot-anim
           script: bash .github/scripts/android-emulator.sh
+      # The Flutter debug build above creates the Android wrapper and local.properties.
+      - name: LiquidDroid sampling tests
+        working-directory: mobile/trial/android
+        run: bash ./gradlew :app:testDebugUnitTest --tests dev.liquiddroid.portable.GlassSampleTest

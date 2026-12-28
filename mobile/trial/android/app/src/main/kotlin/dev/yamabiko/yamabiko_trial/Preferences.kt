@@ -66,11 +66,11 @@ internal fun Settings(p: Panel, send: Send) {
         }
         Sheet {
             Preference(
-                "Liquid Glass",
+                "液态玻璃 · LiquidDroid",
                 when {
-                    Build.VERSION.SDK_INT >= 33 -> "半透明卡片与带折射的悬浮底栏"
-                    Build.VERSION.SDK_INT >= 31 -> "半透明卡片与模糊悬浮底栏"
-                    else -> "半透明卡片与悬浮底栏"
+                    Build.VERSION.SDK_INT >= 33 -> "玻璃卡片与悬浮底栏，支持背景模糊和边缘折射"
+                    Build.VERSION.SDK_INT >= 31 -> "玻璃卡片与悬浮底栏，支持背景模糊和轻微放大"
+                    else -> "渐变背景与高光描边，Android 12 起支持实时模糊"
                 },
                 p.yes("glass"),
             ) {

@@ -21,7 +21,7 @@
 
 三种 Compose 布局都集成了 [Mochi](https://github.com/feice11/mochi-compose) 按压形变、跟手和回弹反馈。**按住底栏左右滑动**，选中块会跟随手指，松手切到最近的标签页；也可以直接点按。
 
-**设置 → [Liquid Glass](https://github.com/Kyant0/AndroidLiquidGlass)** 是独立开关，切换布局时保留。开启后使用半透明卡片、渐变背景和玻璃底栏，滑动选页依然可用，Android 12 起可调整底栏模糊，Android 13 起支持折射。
+**设置 → 液态玻璃 · [LiquidDroid](https://github.com/NiladriHazra/LiquidDroid/tree/3896a6a96ae284210b48272cc05526c038095595/library/portable)** 在三种 Compose 布局中共用同一个开关。卡片透出渐变背景，悬浮底栏透出滚动内容，仍可滑动选页。Android 12 起支持实时模糊和底栏模糊调节，Android 13 起支持边缘折射。旧系统或软件渲染时改用带高光描边的实色表面。经典 Flutter 界面沿用自己的玻璃效果。
 
 **设置 → 外观与主题** 可切换明暗模式、选择主题色。Compose 通过 [MaterialKolor](https://github.com/jordond/MaterialKolor) 生成配色；在「设计参数」中可调圆角、间距、字号和阴影。
 

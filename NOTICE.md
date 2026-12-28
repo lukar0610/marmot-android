@@ -10,7 +10,8 @@ This repository is a derivative of **AFK-in-RL/yamabiko**.
 
 - The Android client now has a Jetpack Compose shell with switchable themes,
   integrated with the Flutter state and detail routes. It uses COUI-Kit,
-  miuix, mochi-compose, Backdrop, MaterialKolor, Reorderable and Material 3.
+  miuix, mochi-compose, LiquidDroid Portable, MaterialKolor, Reorderable and
+  Material 3. Mochi still depends on Backdrop internally.
   The record theme draws its own artwork, inspired by Gramophone. See the
   [Android README](README.md) for project links and platform requirements.
 
@@ -44,6 +45,10 @@ Changes are confined to the trial Flutter application under `mobile/trial/`,
 
 ## Third-party
 
+- [LiquidDroid Portable](https://github.com/NiladriHazra/LiquidDroid/tree/3896a6a96ae284210b48272cc05526c038095595/library/portable)
+  by NiladriHazra: `RuneBackdrop.kt` and `GlassSampleTest.kt` are copied unchanged
+  from the Compose portable module under the [Apache License 2.0](mobile/trial/android/app/src/main/assets/licenses/LiquidDroid.txt).
+  The license ships in the APK at `assets/licenses/LiquidDroid.txt`.
 - Rule data: [`Loyalsoldier/geoip`](https://github.com/Loyalsoldier/geoip)
   `release/text/cn.txt` — the mainland-China IPv4 CIDRs embedded in
   `internal/chnroute/chnroute.txt` and refreshed in place by the app

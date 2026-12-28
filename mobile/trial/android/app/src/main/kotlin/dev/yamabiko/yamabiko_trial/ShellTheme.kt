@@ -22,6 +22,8 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import com.materialkolor.PaletteStyle
 import com.materialkolor.rememberDynamicColorScheme
+import dev.liquiddroid.portable.RuneBackdrop
+import dev.liquiddroid.portable.runeGlass
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.darkColorScheme as hyperDark
 import top.yukonga.miuix.kmp.theme.lightColorScheme as hyperLight
@@ -38,6 +40,7 @@ internal val LocalRadius = staticCompositionLocalOf { 1f }
 internal val LocalSpacing = staticCompositionLocalOf { 1f }
 internal val LocalDetail = staticCompositionLocalOf { false }
 internal val LocalGlass = staticCompositionLocalOf { false }
+internal val LocalCardBackdrop = staticCompositionLocalOf<RuneBackdrop?> { null }
 internal val LocalShadow = staticCompositionLocalOf { 1f }
 
 @Composable
@@ -177,23 +180,27 @@ internal fun Sheet(
     val bg =
         when {
             highlight -> scheme.primaryContainer
-            glass -> scheme.surface.copy(alpha = 0.75f)
-            skin == Skin.Hyper || skin == Skin.ColorOS -> scheme.surface
+            glass || skin == Skin.Hyper || skin == Skin.ColorOS -> scheme.surface
             else -> scheme.surfaceContainer
         }
+    val surface =
+        if (glass) {
+            card
+                .glassShadow(shape, shadow)
+                .runeGlass(
+                    backdrop = LocalCardBackdrop.current,
+                    shape = shape,
+                    tint = bg.copy(alpha = if (highlight) .82f else .68f),
+                    fallback = bg,
+                    blur = 12.dp,
+                )
+        } else card
     Surface(
-        if (glass) card.glassShadow(shape, shadow) else card,
+        modifier = surface,
         shape = shape,
-        color = bg,
+        color = if (glass) Color.Transparent else bg,
         contentColor = if (highlight) scheme.onPrimaryContainer else scheme.onSurface,
         shadowElevation = if (glass) 0.dp else shadow.dp,
-        border =
-            if (glass)
-                androidx.compose.foundation.BorderStroke(
-                    1.dp,
-                    Color.White.copy(alpha = .38f),
-                )
-            else null,
     ) {
         Column(
             Modifier.padding((skin.inset * LocalSpacing.current).dp),
