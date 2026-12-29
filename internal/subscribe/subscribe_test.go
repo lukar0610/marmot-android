@@ -74,6 +74,19 @@ func TestURIRoundTrip(t *testing.T) {
 	}
 }
 
+func TestLookWithAutomaticName(t *testing.T) {
+	for query, look := range map[string]string{
+		"look=quic":                  "quic",
+		"look=tls&transport=tcp":     "quic", // the legacy TCP spelling
+		"look=tls&transport=faketcp": "tls",
+	} {
+		n, err := ParseURI("tsubasa://p@h:1?" + query)
+		if err != nil || n.Look != look || n.SNI != "" || n.Obfs {
+			t.Errorf("%s: look=%q sni=%q obfs=%t err=%v", query, n.Look, n.SNI, n.Obfs, err)
+		}
+	}
+}
+
 func TestParseURIRejects(t *testing.T) {
 	for _, s := range []string{
 		"other://abc",                                               // wrong scheme
@@ -83,11 +96,9 @@ func TestParseURIRejects(t *testing.T) {
 		"tsubasa://p@h:1?transport=quic",                            // bad transport
 		"tsubasa://p@h:1?obfs=bogus",                                // bad obfs mode
 		"tsubasa://p@h:1?look=http&sni=a.example",                   // a look that is not one
-		"tsubasa://p@h:1?look=quic",                                 // the look without the name to ask for
 		"tsubasa://p@h:1?look=quic&sni=a.example&obfs=quic",         // the look and QUIC obfuscation conflict
 		"tsubasa://p@h:1?look=quic&sni=a.example&obfs=tls",          // the look and the obfuscation both
 		"tsubasa://p@h:1?look=tls&sni=a.example",                    // the TLS look is for TCP
-		"tsubasa://p@h:1?look=tls&transport=tcp",                    // and needs its name too
 		"tsubasa://p@h:1?look=quic&sni=a.example&transport=faketcp", // under TCP headers the look is tls
 		"://////", // garbage
 	} {

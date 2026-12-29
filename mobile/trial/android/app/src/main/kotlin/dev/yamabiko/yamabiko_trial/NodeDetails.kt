@@ -89,7 +89,6 @@ private fun NodeField(
     value: String,
     hint: String,
     type: KeyboardType = KeyboardType.Text,
-    error: String? = null,
     enabled: Boolean = true,
     change: (String) -> Unit,
 ) {
@@ -104,12 +103,6 @@ private fun NodeField(
         placeholder = { Text(hint) },
         singleLine = true,
         enabled = enabled,
-        isError = error != null,
-        supportingText =
-            if (error == null) null
-            else {
-                { Text(error) }
-            },
         keyboardOptions = KeyboardOptions(keyboardType = type, autoCorrectEnabled = false),
         visualTransformation =
             if (secret && !reveal) PasswordVisualTransformation() else VisualTransformation.None,
@@ -168,7 +161,7 @@ private fun ImportLink(detail: Panel, busy: Boolean, submit: Send) {
             )
             if (checked && invalid)
                 Text("请检查主机与端口（1–65535）", color = MaterialTheme.colorScheme.error)
-            else Note("支持 tsubasa://密钥@主机:端口?obfs=quic&hop=15000-15999&sni=域名#名称。仅填写地址时，下一步补充连接密钥。")
+            else Note("支持 tsubasa://密钥@主机:端口?obfs=quic&hop=15000-15999#名称。仅填写地址时，下一步补充连接密钥。")
             NodeField("备注名称（可选）", name, "留空自动读取链接中的名称") { name = it }
         }
         Action(if (bare) "下一步：填写密钥" else "导入", raw.isNotEmpty() && !busy) {
@@ -242,7 +235,6 @@ private fun NodeForm(
     }
     var sni by remember { mutableStateOf(detail.text("sni")) }
     var tun by remember { mutableStateOf(detail.text("tun")) }
-    val needsSni = chrome && sni.isBlank()
     Stack {
         Sheet {
             Label("基本配置")
@@ -284,20 +276,19 @@ private fun NodeForm(
                     }
                 }
                 NodeField("端口跳跃", hop, "如 15000-15999，留空关闭") { hop = it }
-                if (chrome) NodeField(
-                    "握手域名（SNI）",
-                    sni,
-                    "Chrome 握手必填",
-                    KeyboardType.Uri,
-                    error = if (needsSni) "Chrome 握手需要填写域名" else null,
-                ) {
-                    sni = it
-                }
+                if (chrome)
+                    NodeField(
+                        "握手域名（SNI）",
+                        sni,
+                        "留空由核心自动选择",
+                        KeyboardType.Uri,
+                    ) {
+                        sni = it
+                    }
                 NodeField("内网地址", tun, "留空自动分配", KeyboardType.Uri) { tun = it }
             }
         }
         Action(if (busy) "保存中…" else "保存", !busy) {
-            if (needsSni) advanced = true
             submit(
                 if (editing) "node.edit" else "node.add",
                 mapOf(

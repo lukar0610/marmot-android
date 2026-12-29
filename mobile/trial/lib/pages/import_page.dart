@@ -77,7 +77,7 @@ class _ImportNodePageState extends State<ImportNodePage> {
     }
     final n = NodeConfig.fromLink(raw);
     if (n == null) {
-      _toast('无效的 tsubasa:// 链接，请检查主机与端口');
+      _toast('无效的 tsubasa:// 链接，请检查主机、端口和传输参数');
       return;
     }
     final remark = _remark.text.trim();
@@ -187,7 +187,7 @@ class _ImportNodePageState extends State<ImportNodePage> {
                   ),
                 ),
                 Text(
-                  '支持 tsubasa://密钥@主机:端口?obfs=quic&hop=15000-15999&sni=域名#名称',
+                  '支持 tsubasa://密钥@主机:端口?obfs=quic&hop=15000-15999#名称',
                   style: TextStyle(
                     fontSize: 12,
                     color: YamabikoColors.muted(context),

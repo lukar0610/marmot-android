@@ -151,7 +151,7 @@ rules = ["suffix,example.org,work", "list,media.txt,media", "cidr,203.0.113.0/24
 
 ## 构建
 
-Go 1.27.3 或更高。
+Go 1.27.5 或更高。
 
 ```sh
 go build ./cmd/yamabiko

@@ -97,15 +97,47 @@ void main() {
         );
       }
       for (final q in [
-        'transport=faketcp',
-        'transport=faketcp-auto',
+        'transport=faketcp&look=quic',
+        'transport=faketcp&also=192.0.2.1',
+        'transport=faketcp-auto&look=tls',
         'transport=unknown',
-        'look=quic',
+        'look=tls',
+        'look=quic&obfs=tls',
+        'look=bad',
         'via=p&also=192.0.2.1',
         'also=host',
         'also=192.0.2.1:65536',
       ]) {
         expect(NodeConfig.fromLink('tsubasa://pw@h:443?$q'), isNull, reason: q);
+      }
+    });
+
+    test('313.43 mobile transports use UDP with optional SNI', () {
+      for (final query in [
+        'look=quic',
+        'transport=tcp&look=tls',
+        'transport=faketcp&look=tls&hello=browser',
+        'transport=faketcp-auto&look=quic&also=192.0.2.7',
+      ]) {
+        final node = NodeConfig.fromLink('tsubasa://pw@h:443?$query#New')!;
+        final saved = NodeConfig.fromJson(node.toJson());
+        final link = saved.toLink();
+        expect(link, isNot(contains('transport=')));
+        expect(link, isNot(contains('sni=')));
+        final copy = NodeConfig.fromLink(link)!;
+        expect(copy.look, 'quic');
+        expect(copy.obfs, isFalse);
+        expect(copy.browserHello, query.contains('hello=browser'));
+        expect(copy.also, query.contains('also=') ? '192.0.2.7' : '');
+        final cfg = buildConfig(copy, split: SplitMode.rule);
+        expect(cfg, contains('transport = "udp"'));
+        expect(cfg, contains('look = "quic"'));
+        expect(cfg, isNot(contains('look-name')));
+      }
+      for (final tp in ['faketcp', 'faketcp-auto']) {
+        final node = NodeConfig.fromLink('tsubasa://pw@h:443?transport=$tp')!;
+        expect(node.transport, 'udp');
+        expect(node.look, isEmpty);
       }
     });
 

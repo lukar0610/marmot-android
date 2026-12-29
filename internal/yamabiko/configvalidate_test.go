@@ -226,12 +226,7 @@ tun-addr = "10.9.0.2/24"
 	if err := os.WriteFile(cfgPath, valid, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	addr := freeTCPAddr(t)
-	stop, _, err := runControl(addr, &fakeControlTransport{}, []string{"a", "b"}, cfgPath, nil, nil, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stop()
+	addr := controlForTest(t, &fakeControlTransport{}, []string{"a", "b"}, cfgPath, nil)
 
 	resp, err := postText("http://"+addr+"/config", `
 password = "pw"
@@ -261,12 +256,7 @@ func TestControlFieldsDoesNotOverwriteUnreadableConfig(t *testing.T) {
 	if err := os.WriteFile(cfgPath, original, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	addr := freeTCPAddr(t)
-	stop, _, err := runControl(addr, &fakeControlTransport{}, []string{"a"}, cfgPath, nil, nil, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stop()
+	addr := controlForTest(t, &fakeControlTransport{}, []string{"a"}, cfgPath, nil)
 	resp, err := http.Post("http://"+addr+"/config/fields", "application/json", strings.NewReader(`{}`))
 	if err != nil {
 		t.Fatal(err)
@@ -290,12 +280,7 @@ func TestControlFieldsRejectsUnknownJSONField(t *testing.T) {
 	if err := os.WriteFile(cfgPath, original, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	addr := freeTCPAddr(t)
-	stop, _, err := runControl(addr, &fakeControlTransport{}, []string{"a"}, cfgPath, nil, nil, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stop()
+	addr := controlForTest(t, &fakeControlTransport{}, []string{"a"}, cfgPath, nil)
 	resp, err := http.Post("http://"+addr+"/config/fields", "application/json", strings.NewReader(`{"typo_field": true}`))
 	if err != nil {
 		t.Fatal(err)
@@ -415,8 +400,8 @@ work = "JP"
 	}
 }
 
-// The look in a config: it needs the name to ask for and the udp transport, it
-// takes the obfuscation's place, and "none" is no look.
+// Since 313.43 the core can choose the name. The look still has to match the
+// transport, takes the obfuscation's place, and "none" is no look.
 func TestValidateTheLook(t *testing.T) {
 	t.Setenv("TSUBASA_PASSWORD", "")
 	base := `
@@ -425,6 +410,7 @@ server = "198.51.100.4:443"
 tun-addr = "10.9.0.2/24"
 `
 	for name, extra := range map[string]string{
+		"the look with an automatic name":                              "look = \"quic\"\n",
 		"the look with its name":                                       "look = \"quic\"\nlook-name = \"www.example.org\"\n",
 		"the TLS look of the TCP channel, read as UDP's":               "look = \"tls\"\nlook-name = \"www.example.org\"\ntransport = \"tcp\"\ntcp-sni = \"www.example.org\"\ntcp-insecure = \"yes\"\n",
 		"the TLS look under TCP headers":                               "look = \"tls\"\nlook-name = \"www.example.org\"\ntransport = \"faketcp\"\n",
@@ -438,7 +424,6 @@ tun-addr = "10.9.0.2/24"
 		}
 	}
 	for name, tc := range map[string]struct{ extra, want string }{
-		"the look without a name":         {"look = \"quic\"\n", "look-name"},
 		"the TLS look with UDP first":     {"look = \"tls\"\nlook-name = \"www.example.org\"\ntransport = \"faketcp-auto\"\n", `which is "quic"`},
 		"the QUIC look under TCP headers": {"look = \"quic\"\nlook-name = \"www.example.org\"\ntransport = \"faketcp\"\n", `which is "tls"`},
 		"the look and the obfuscation":    {"look = \"quic\"\nlook-name = \"www.example.org\"\n[obfs]\nenabled = true\n", "obfuscation"},

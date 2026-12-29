@@ -190,19 +190,24 @@ func TestPacketFlowReadsTheAppSide(t *testing.T) {
 	pkt[16], pkt[17], pkt[18], pkt[19] = 1, 1, 1, 1
 	pkt[20], pkt[21] = 0x9c, 0x40 // 40000
 	pkt[22], pkt[23] = 0x01, 0xbb // 443
-	proto, local, remote, ok := PacketFlow(pkt, false)
+	proto, local, remote, ok := packetFlow(pkt, false, PacketPeer(pkt, false))
 	if !ok || proto != "udp" || local != "10.9.0.2:40000" || remote != "1.1.1.1:443" {
 		t.Fatalf("outbound = %q %q %q %v", proto, local, remote, ok)
 	}
-	proto, local, remote, ok = PacketFlow(pkt, true)
+	proto, local, remote, ok = packetFlow(pkt, true, PacketPeer(pkt, true))
 	if !ok || local != "1.1.1.1:443" || remote != "10.9.0.2:40000" {
 		t.Fatalf("inbound = %q %q %q %v", proto, local, remote, ok)
 	}
-	if _, _, _, ok := PacketFlow(pkt[:16], false); ok {
+	if _, _, _, ok := packetFlow(pkt[:16], false, PacketPeer(pkt[:16], false)); ok {
 		t.Fatal("short packet accepted")
 	}
+	pkt[7] = 1 // a later fragment has payload in place of the ports
+	if _, _, _, ok := packetFlow(pkt, false, PacketPeer(pkt, false)); ok {
+		t.Fatal("fragment payload read as ports")
+	}
+	pkt[7] = 0
 	pkt[9] = 1 // ICMP
-	if _, _, _, ok := PacketFlow(pkt, false); ok {
+	if _, _, _, ok := packetFlow(pkt, false, PacketPeer(pkt, false)); ok {
 		t.Fatal("ICMP accepted")
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/AFK-in-RL/tsubasa/relay"
 	"github.com/AFK-in-RL/tsubasa/sizing"
 	"github.com/AFK-in-RL/yamabiko/internal/names"
+	"github.com/AFK-in-RL/yamabiko/internal/traffic"
 )
 
 // directCounts is what the tunnel's own outbound stack has dialled so far:
@@ -193,5 +194,101 @@ rules = ["cidr,198.51.100.7/32,direct", "list,greatfire.txt,proxy"]
 	addrRules, _ := splitRules(d.Strs("route.rules"))
 	if len(addrRules) != 1 || addrRules[0] != "cidr,198.51.100.7/32,direct" {
 		t.Fatalf("manual rules: %v", addrRules)
+	}
+}
+
+// Verify the phone's original socket survives both dialers. The owner lookup
+// is asynchronous, so its answer must credit bytes that already moved.
+func (r *tunnelRun) checkAndroidFlow(t *testing.T, remote, route string, size int) {
+	t.Helper()
+	var pending []traffic.FlowID
+	code, body := r.tunnel.Control("GET", "/traffic/owners", nil)
+	if code != 200 || json.Unmarshal(body, &pending) != nil {
+		t.Fatalf("pending owners: %d %s", code, body)
+	}
+	for _, f := range pending {
+		if f.Proto != "tcp" || f.Remote != remote || f.Local == "" {
+			continue
+		}
+		const app = "test.app"
+		owners, err := json.Marshal([]map[string]string{{"proto": f.Proto, "remote": f.Remote, "local": f.Local, "app": app}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if code, body := r.tunnel.Control("POST", "/traffic/owners", owners); code != 204 {
+			t.Fatalf("set owner: %d %s", code, body)
+		}
+		var rows []traffic.Flow
+		code, body = r.tunnel.Control("GET", "/traffic/flows", nil)
+		if code != 200 || json.Unmarshal(body, &rows) != nil {
+			t.Fatalf("ledger flows: %d %s", code, body)
+		}
+		for _, row := range rows {
+			if row.Remote == remote && row.Local == f.Local && row.App == app && row.Route == route && row.Up > 0 && row.Down >= uint64(size) {
+				return
+			}
+		}
+		t.Fatalf("missing %s bytes for %s: %s", route, remote, body)
+	}
+	t.Fatalf("missing owner request for %s: %s", remote, body)
+}
+
+func TestPhoneRoutesFollowCurrentRulesAndIPBook(t *testing.T) {
+	book := []string{"192.0.2.0/24"}
+	r := &directRouter{
+		chinaBook: func() []string { return book },
+		meter:     traffic.New(),
+		listed: func(a netip.Addr) (*names.Rule, int) {
+			switch a.String() {
+			case "192.0.2.8", "203.0.113.1":
+				return &names.Rule{Verdict: names.Proxy}, 32
+			case "203.0.113.2":
+				return &names.Rule{Verdict: names.Block}, 32
+			}
+			return nil, 0
+		},
+	}
+	apply := func(rules string) {
+		t.Helper()
+		d := mustDoc(t, "dns = [\"192.0.2.53\"]\n[route]\nchina-direct = true\nrules = ["+rules+"]\n")
+		if err := r.goBy(d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(addr string, want bool) {
+		t.Helper()
+		if got := r.outside(netip.MustParseAddr(addr)); got != want {
+			t.Errorf("%s direct=%v, want %v", addr, got, want)
+		}
+	}
+	apply(`"cidr,203.0.113.0/24,direct", "cidr,198.19.0.0/16,direct"`)
+	check("192.0.2.7", true)
+	check("192.0.2.8", false)   // the list outranks the broad domestic default
+	check("192.0.2.53", false)  // the tunnel resolver is carved out
+	check("203.0.113.1", true)  // the user's explicit exception wins
+	check("203.0.113.2", false) // except for a block
+	check("198.19.0.1", false)  // 313.43 stand-ins belong to the names desk
+	// A user exception is a routing decision, not evidence of location.
+	r.meter.Add("203.0.113.1", traffic.RouteDirect, 1, 0)
+	if hosts := r.meter.Snapshot().Hosts; len(hosts) != 1 || hosts[0].CN {
+		t.Fatalf("manual direct exception marked as domestic: %+v", hosts)
+	}
+	book = []string{"198.51.100.0/24"}
+	apply("")
+	check("192.0.2.7", false)
+	check("203.0.113.1", false)
+	check("198.51.100.9", true)
+	if got := r.networks(); len(got) != 1 || got[0] != book[0] {
+		t.Fatalf("adapter and names desk saw stale networks: %v", got)
+	}
+	r.meter.Add("198.51.100.9", traffic.RouteDirect, 1, 0)
+	hosts := r.meter.Snapshot().Hosts
+	if len(hosts) != 2 {
+		t.Fatalf("ledger lost hosts: %+v", hosts)
+	}
+	for _, h := range hosts {
+		if h.CN != (h.Host == "198.51.100.9") {
+			t.Fatalf("ledger saw stale networks: %+v", hosts)
+		}
 	}
 }

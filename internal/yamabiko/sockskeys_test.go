@@ -23,12 +23,7 @@ func TestControlManagesDeviceKeys(t *testing.T) {
 	if err := os.WriteFile(cfg, []byte(orig), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	addr := freeTCPAddr(t)
-	stop, _, err := runControl(addr, &fakeControlTransport{}, []string{"a"}, cfg, nil, nil, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stop()
+	addr := controlForTest(t, &fakeControlTransport{}, []string{"a"}, cfg, nil)
 	c := &http.Client{Timeout: 5 * time.Second}
 	do := func(method, q string) (int, map[string]any) {
 		t.Helper()

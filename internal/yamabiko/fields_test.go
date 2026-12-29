@@ -323,6 +323,7 @@ pmtu = true
 keepalive = "15s"
 hop = "10m"
 report = "30s"
+let-in = true
 autotune = "1m"
 verbose = true
 metrics = "127.0.0.1:9302"
@@ -366,6 +367,7 @@ proxy = ["c.exe"]
 enabled = true
 auto = true
 remember = true
+at-once = false
 domestic = ["223.5.5.5"]
 probe = ["8.8.8.8"]
 subnet = "101.80.0.0/24"
@@ -449,12 +451,7 @@ func TestFieldsNodesAsFieldsAndThePassword(t *testing.T) {
 	if err := os.WriteFile(cfgPath, []byte(original), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	addr := freeTCPAddr(t)
-	stop, _, err := runControl(addr, &fakeControlTransport{}, []string{"n1"}, cfgPath, nil, nil, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stop()
+	addr := controlForTest(t, &fakeControlTransport{}, []string{"n1"}, cfgPath, nil)
 	get := func() map[string]any {
 		t.Helper()
 		resp, err := http.Get("http://" + addr + "/config/fields")

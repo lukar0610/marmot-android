@@ -62,7 +62,7 @@ class NodeDetailsBridge {
           final data = arg as Map;
           final node = NodeConfig.fromLink(data['link'] as String);
           if (node == null || !_validServer(node.server)) {
-            return '无效的 tsubasa:// 链接，请检查主机、端口及传输方式（仅支持 UDP）';
+            return '无效的 tsubasa:// 链接，请检查主机、端口和传输参数';
           }
           final name = (data['name'] as String).trim();
           await s.addNode(name.isEmpty ? node : node.copyWith(name: name));
@@ -100,7 +100,6 @@ class NodeDetailsBridge {
     if (password.isEmpty && original.password.isEmpty) return '请先填写连接密钥';
     final chrome = data['chrome'] as bool;
     final sni = text('sni');
-    if (chrome && sni.isEmpty) return 'Chrome 握手需要填写域名（SNI）';
     final obfs = text('obfs');
     final name = text('name');
     final node = original.copyWith(

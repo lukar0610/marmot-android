@@ -80,10 +80,6 @@ class _NodeEditPageState extends State<NodeEditPage> {
     }
     final hop = _hop.text.trim();
     final sni = _sni.text.trim();
-    if (_look.isNotEmpty && sni.isEmpty) {
-      _toast('Chrome 握手需要填写域名（SNI）');
-      return;
-    }
     var name = _name.text.trim();
     if (name.isEmpty) name = server.substring(0, i);
     final original =
@@ -328,7 +324,7 @@ class _NodeEditPageState extends State<NodeEditPage> {
                       autocorrect: false,
                       decoration: const InputDecoration(
                         labelText: '握手域名 (SNI)',
-                        hintText: 'Chrome 握手必填',
+                        hintText: '留空由核心自动选择',
                         border: InputBorder.none,
                       ),
                     ),

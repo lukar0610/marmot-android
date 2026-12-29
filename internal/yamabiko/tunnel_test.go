@@ -247,6 +247,8 @@ auto = false
 		t.Fatalf("%d connections were sent out from here; the page was to come through the tunnel", n)
 	}
 
+	r.checkAndroidFlow(t, siteAt, "proxy", len(page))
+
 	// A name the rules block is answered at once: no such name.
 	c, err := r.phone.apps.DialContext(context.Background(), "udp", "198.51.100.53:53")
 	if err != nil {
@@ -307,6 +309,7 @@ auto = false
 	if n := r.directTCP(t); n != 1 {
 		t.Fatalf("%d connections were sent out from here, want the one to the direct network", n)
 	}
+	r.checkAndroidFlow(t, siteAt, "direct", len(page))
 	if err := r.stop(); err != nil {
 		t.Fatalf("told to stop, the tunnel returned %v", err)
 	}
@@ -376,7 +379,7 @@ func TestSingleAddressesWithoutRoutes(t *testing.T) {
 		t.Fatalf("what was sent out from here: %v", sent)
 	}
 
-	r.kept = direct // the system keeps the direct networks outside the adapter
+	r.system = true // the system keeps the direct networks outside the adapter
 	if err := r.Set(in, true); err == nil || !strings.Contains(err.Error(), "route.split") {
 		t.Fatalf("an address the system keeps outside, to be taken into the tunnel: %v", err)
 	}

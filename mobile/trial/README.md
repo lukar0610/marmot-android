@@ -42,8 +42,10 @@ gomobile-bound Go core and adds two things the iOS trial does not have:
   tablet, and muted text that clears 4.5:1 on both themes (#6C6C72 light /
   #B0B0B8 dark). The frosted glass is still an option (设置 → 设计参数 →
   玻璃材质), off by default.
-- Android uses UDP to reach the exit. Legacy `auto` and `tcp` options are
-  read as UDP. Multi-client links can supply an IPv4 subnet in `ip=`;
+- Android uses UDP to reach the exit. Links with `faketcp`, `faketcp-auto`,
+  or legacy `auto` and `tcp` require the server's UDP listener. A browser
+  handshake uses `look=quic` on Android; as of 313.43 an empty SNI lets
+  the core choose a name. Multi-client links can supply an IPv4 subnet in `ip=`;
   the same host is used after reconnecting. The chnRoute
   rule book's date and size with 立即更新 (Loyalsoldier/geoip cn.txt, 4,139
   IPv4 CIDRs, refreshed every 7 days; `mobile/chnroute.go`) and the 诊断日志
@@ -68,8 +70,12 @@ gomobile-bound Go core and adds two things the iOS trial does not have:
 MethodChannel bridge (`YamabikoCorePlugin.kt`) to the core, plus
 `startVpn` / `stopVpn` / `vpnActive` / `tunnelRunning` / `tunnelLastError`
 and `tunnelControl` (`/status`, `/switch` — the control plane runs in-process,
-no ports). It declares the core AAR as `compileOnly`; the app module carries
-the AAR into the APK.
+no ports). The Kotlin bridge calls `mobile.Mobile.tunnelControlJSON`, which
+returns the status and a text body. Android's `GET /flows` maps to the ledger
+at `/traffic/flows` so the upstream panel can still use `/flows` for its own
+stream list. The ledger uses the application's original socket even when DNS
+returns a temporary address. The plugin declares the core AAR as `compileOnly`;
+the app module carries the AAR into the APK.
 
 ### Building the Android client
 

@@ -198,15 +198,47 @@ auto = false
 		Status int
 		Body   string
 	}
-	if err := json.Unmarshal([]byte(TunnelControl("GET", "/status", "")), &got); err != nil || got.Status != 200 || !strings.Contains(got.Body, `"active": "test"`) {
+	if err := json.Unmarshal([]byte(TunnelControlJSON("GET", "/status", "")), &got); err != nil || got.Status != 200 || !strings.Contains(got.Body, `"active": "test"`) {
 		t.Fatalf("GET /status of the tunnel: %+v (%v)", got, err)
+	}
+
+	// The mobile panel gets upstream's structured response. Android's JSON
+	// channel keeps the ledger array and a text body, even for empty replies.
+	var panel struct {
+		Flows json.RawMessage `json:"flows"`
+	}
+	resp := TunnelControl("GET", "/flows", "")
+	if resp.Status != 200 || json.Unmarshal(resp.Body, &panel) != nil || panel.Flows == nil {
+		t.Fatalf("panel /flows: %d %s", resp.Status, resp.Body)
+	}
+	for _, tc := range []struct {
+		method, target, body string
+		status               int
+		prefix               string
+	}{
+		{"GET", "/flows", "", 200, "["},
+		{"GET", "/flows?verbose=1", "", 200, "["},
+		{"GET", "/traffic?days=7", "", 200, "{"},
+		{"GET", "/traffic/owners", "", 200, "["},
+		{"POST", "/traffic/owners", "[]", 204, ""},
+		{"POST", "/traffic/owners", "{", 400, "bad json:"},
+	} {
+		raw := TunnelControlJSON(tc.method, tc.target, tc.body)
+		var fields map[string]any
+		if err := json.Unmarshal([]byte(raw), &fields); err != nil || fields["status"] != float64(tc.status) {
+			t.Fatalf("%s %s: %s (%v)", tc.method, tc.target, raw, err)
+		}
+		body, ok := fields["body"].(string)
+		if !ok || !strings.HasPrefix(body, tc.prefix) || tc.status == 204 && body != "" || tc.status == 200 && !json.Valid([]byte(body)) {
+			t.Fatalf("%s %s: unexpected response body: %s", tc.method, tc.target, raw)
+		}
 	}
 
 	StopTunnel()
 	if TunnelRunning() {
 		t.Fatal("stopped, and running")
 	}
-	if err := json.Unmarshal([]byte(TunnelControl("GET", "/status", "")), &got); err != nil || got.Status != 503 {
+	if err := json.Unmarshal([]byte(TunnelControlJSON("GET", "/status", "")), &got); err != nil || got.Status != 503 || got.Body != "no tunnel is running" {
 		t.Fatalf("GET /status with no tunnel: %+v (%v)", got, err)
 	}
 	InputPacket(question(42, "blocked.example")) // with no tunnel: dropped, and no harm

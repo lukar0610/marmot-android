@@ -6,7 +6,7 @@
 
 基于 [yamabiko](https://github.com/AFK-in-RL/yamabiko) 的安卓客户端。核心的完整文档：[简体中文](README.zh.md) · [English](README.upstream.md) · [日本語](README.ja.md)。Jetpack Compose 界面 + Flutter 业务层 + Kotlin `VpnService`：TUN 的每个包直接送进 gomobile 绑定的 Go 核心（`mobile.StartTunnel` / `PacketFlow`），不经过 tun2socks，也没有本地 SOCKS 中转。
 
-**服务端兼容性**：当前使用 [yamabiko 313.05](https://github.com/AFK-in-RL/yamabiko/commit/fff674cf77cf499797d36b420b1e6ce45535653e) 和 [tsubasa 313.05 及后续优化](https://github.com/AFK-in-RL/tsubasa/commit/f7778d3acd7a2718631e5101e8dbd37efd30155e)，握手协议仍为 v2，可连接 310 和 312 系列服务端。如果日志显示 `the peer speaks 1 to 1, this build 2 to 2`，请把旧服务端升级到 310、312 或 313 系列，推荐两端都用 313.05。
+**服务端兼容性**：当前使用 [yamabiko 313.43](https://github.com/AFK-in-RL/yamabiko/commit/00dd9aa243f1be993000579da4210e8cdd2ab021) 和 [tsubasa 313.43 及后续更新](https://github.com/AFK-in-RL/tsubasa/commit/cd4e0bd67906ea1d8189d64017069c6f2850f776)，握手协议仍为 v2，可连接 310、312 和 313 系列服务端。如果日志显示 `the peer speaks 1 to 1, this build 2 to 2`，请把旧服务端升级到 310、312 或 313 系列，推荐两端都用 313.43，以启用首次访问的域名解析优化。
 
 ## 切换界面风格
 
@@ -29,8 +29,8 @@
 
 ## 能做什么
 
-- **隧道**：走 [tsubasa](https://github.com/AFK-in-RL/tsubasa) 协议，专治丢包链路——FEC 前向纠错（线路长时间无丢包时修复包降到约 1/100）、4 路并发、QUIC / TLS 伪装、Chrome QUIC 握手（`look=quic`）、端口跳跃（默认每 30 秒换一次端口）、MTU 可调。
-- **传输**：312 版 Android 用 UDP 连接服务端，隧道内仍支持 TCP 应用。旧节点的 `auto`、`tcp` 自动按 UDP 读取，不再回落到 TCP/TLS。请确认服务端开放了 UDP 端口。Android 不支持 `faketcp` 和 `faketcp-auto` 节点。
+- **隧道**：走 [tsubasa](https://github.com/AFK-in-RL/tsubasa) 协议，专治丢包链路——FEC 前向纠错（线路长时间无丢包时修复包降到约 1/100）、4 路并发、QUIC / TLS 伪装、Chrome QUIC 握手（`look=quic`，SNI 留空由核心选择）、端口跳跃（默认每 30 秒换一次端口）、MTU 可调。
+- **传输**：Android 使用 UDP 连接服务端，隧道内仍支持 TCP 应用。导入 `faketcp`、`faketcp-auto` 和旧版 `tcp`、`auto` 链接时，客户端会使用服务端的 UDP 入口，不会建立原始 TCP 连接。请确认服务端已开放对应的 UDP 端口。
 - **新版链接**：支持 `also=` 备用地址或 `via=` 中继；两者互斥。使用这些参数或多通道分流时，不启用客户端定时跳端口。`ip=` 可以是固定 IPv4 地址或 `-multi` 服务端提供的 IPv4 网段。网段模式会为本次安装选择稳定的地址；若设备间地址冲突，请手动分配不同的地址。
 - **分流**：`规则模式` / `全局模式` 一键切换。域名规则（后缀 / 域名 / 关键词 → 直连 / 隧道 / 拦截 / 通道）+ 域名试查 + 最近判定 + 实时连接。常驻规则包：10 个 Loyalsoldier 列表（广告拦截 216,499、GFW 4,493、代理常用 26,858、国内域名直连 108,294、Apple / Google / iCloud / 内网 / GreatFire / 非中国 TLD，共 35.7 万条），首次打开自动下载、每天检查更新；国内网段 4,100+ 条直连，7 天自动更新。自定义规则集可从 URL 导入 YAML / Clash / dnsmasq / 纯域名 / IPv4 CIDR，支持按条开关、24h 刷新，出口可选直连 / 隧道 / 拦截。
 - **分应用代理**：不启用 / 仅选中 / 排除选中，从系统应用列表里勾；下次连接生效。

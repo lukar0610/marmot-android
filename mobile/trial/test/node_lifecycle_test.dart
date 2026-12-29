@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:yamabiko_trial/app_state.dart';
 import 'package:yamabiko_trial/config.dart';
 import 'package:yamabiko_trial/models.dart';
+import 'package:yamabiko_trial/node_details.dart';
 import 'package:yamabiko_trial/subscription.dart';
 
 void main() {
@@ -99,6 +100,42 @@ void main() {
       await state.stop();
       state.setForeground(true);
       messenger.setMockMethodCallHandler(channel, null);
+    });
+
+    test('Compose can clear the SNI on a 313.43 browser node', () async {
+      final bridge = NodeDetailsBridge();
+      final imported = await bridge.handle(state, 'node.import', {
+        'link':
+            'tsubasa://pw@a.test:443?transport=faketcp&look=tls'
+            '&hello=browser&sni=site.example#A',
+        'name': '',
+      }, null);
+      expect(imported, 'back');
+      expect(state.nodes.single.sni, 'site.example');
+      final edited = await bridge.handle(state, 'node.edit', {
+        'name': 'A',
+        'server': 'a.test:443',
+        'password': '',
+        'tun': '',
+        'chrome': true,
+        'obfs': 'none',
+        'paths': 4,
+        'hop': '',
+        'sni': '',
+      }, 0);
+      expect(edited, 'back');
+      final prefs = await SharedPreferences.getInstance();
+      final stored = NodeConfig.fromJson(
+        jsonDecode(prefs.getString('nodes')!).single,
+      );
+      expect(stored.sni, isEmpty);
+      expect(stored.password, 'pw');
+      expect(stored.browserHello, isTrue);
+      expect(stored.look, 'quic');
+      final cfg = buildConfig(stored, split: SplitMode.rule);
+      expect(cfg, isNot(contains('site.example')));
+      expect(cfg, isNot(contains('look-name')));
+      expect(cfg, contains('hello=browser'));
     });
 
     test(

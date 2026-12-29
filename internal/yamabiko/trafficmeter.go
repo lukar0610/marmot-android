@@ -5,8 +5,8 @@ package yamabiko
 import (
 	"context"
 	"net"
-	"net/netip"
 
+	"github.com/AFK-in-RL/tsubasa/ferry"
 	"github.com/AFK-in-RL/tsubasa/netstack"
 	"github.com/AFK-in-RL/yamabiko/internal/traffic"
 )
@@ -52,6 +52,17 @@ type meterConn struct {
 	done bool
 }
 
+// Pass through optional stream operations. In particular, closing only the
+// request side must not discard an answer that is still on its way.
+func (c *meterConn) WaitRead() bool { return ferry.Wait(c.Conn) }
+func (c *meterConn) Cut()           { ferry.Cut(c.Conn) }
+func (c *meterConn) CloseWrite() error {
+	if half, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return half.CloseWrite()
+	}
+	return c.Close()
+}
+
 // firstBytes keeps the first bytes the application writes, up to the size a
 // ClientHello takes, and reads a server name out of them when they hold one.
 func (c *meterConn) firstBytes(p []byte) {
@@ -87,16 +98,21 @@ func (c *meterConn) Read(p []byte) (int, error) {
 
 func (c *meterConn) Write(p []byte) (int, error) {
 	n, err := c.Conn.Write(p)
-	if n > 0 {
-		c.m.Add(c.host, c.route, uint64(n), 0)
-		if c.proto != "" {
-			c.m.AddFlow(c.proto, c.local, c.remote, c.route, uint64(n), 0)
-		}
-		if c.sni {
-			c.firstBytes(p[:n])
-		}
-	}
+	c.recordWrite(p[:n])
 	return n, err
+}
+
+func (c *meterConn) recordWrite(p []byte) {
+	if len(p) == 0 {
+		return
+	}
+	c.m.Add(c.host, c.route, uint64(len(p)), 0)
+	if c.proto != "" {
+		c.m.AddFlow(c.proto, c.local, c.remote, c.route, uint64(len(p)), 0)
+	}
+	if c.sni {
+		c.firstBytes(p)
+	}
 }
 
 // meterDialer opens the connections that go outside the tunnel (the direct
@@ -118,16 +134,13 @@ func (d *meterDialer) DialContext(ctx context.Context, network, addr string) (ne
 	if err != nil {
 		return nil, err
 	}
-	proto, l, r := flowProto(network, flowSource(ctx), addr)
-	return &meterConn{Conn: c, m: d.m, host: hostOnly(addr), route: traffic.RouteDirect, proto: proto, local: l, remote: r, sni: true}, nil
+	return metered(c, d.m, ctx, network, addr, traffic.RouteDirect), nil
 }
 
-// ipv4Ends reads an IPv4 packet's source and destination addresses.
-func ipv4Ends(pkt []byte) (src, dst string, ok bool) {
-	if len(pkt) < 20 || pkt[0]>>4 != 4 {
-		return "", "", false
+func metered(c net.Conn, meter *traffic.Meter, ctx context.Context, network, addr, route string) net.Conn {
+	if meter == nil {
+		return c
 	}
-	src = netip.AddrFrom4([4]byte{pkt[12], pkt[13], pkt[14], pkt[15]}).String()
-	dst = netip.AddrFrom4([4]byte{pkt[16], pkt[17], pkt[18], pkt[19]}).String()
-	return src, dst, true
+	proto, l, r := flowProto(network, flowSource(ctx), addr)
+	return &meterConn{Conn: c, m: meter, host: hostOnly(addr), route: route, proto: proto, local: l, remote: r, sni: proto == "tcp"}
 }

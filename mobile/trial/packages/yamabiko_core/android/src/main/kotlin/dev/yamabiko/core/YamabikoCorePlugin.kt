@@ -119,7 +119,7 @@ class YamabikoCorePlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Activ
                 val body = args?.get("body") as? String ?: ""
                 Thread {
                     val out = try {
-                        mobile.Mobile.tunnelControl(method, target, body)
+                        mobile.Mobile.tunnelControlJSON(method, target, body)
                     } catch (t: Throwable) {
                         ""
                     }

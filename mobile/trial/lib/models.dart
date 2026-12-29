@@ -39,8 +39,8 @@ class NodeConfig {
   // Legacy link spelling only; 313 selects the wire default.
   final String obfsPrefix;
   final int paths; // 多路径并发
-  // The system adapter in 312 supports only UDP. The old tcp and auto
-  // settings are deliberately ignored when restoring saved nodes.
+  // System adapters use UDP. Like the core's overUDP, normalize fake-TCP
+  // subscriptions to the server's companion UDP listener.
   String get transport => 'udp';
   final String also; // Additional server addresses from a 312 share link.
   final String via; // Relay credential: never render it in the UI.
@@ -48,7 +48,7 @@ class NodeConfig {
   final String hop; // 端口跳跃, e.g. "15000-15999"
   final int hopInterval; // 端口跳跃 interval in seconds
   final bool fec; // FEC on
-  final String sni; // 握手域名 (SNI), "" = none
+  final String sni; // 握手域名 (SNI), "" = core chooses when look is set
   final bool browserHello; // 313 capability advertised in the node link.
   final String look; // 握手伪装（Chrome）: '' 关 | 'quic'（UDP 上）
 
@@ -127,32 +127,45 @@ class NodeConfig {
     }
     final lookRaw = (q['look'] ?? '').toLowerCase();
     final transport = (q['transport'] ?? '').trim().toLowerCase();
-    if (!const {'', 'udp', 'auto', 'tcp'}.contains(transport)) return null;
+    if (!const {
+      '',
+      'udp',
+      'auto',
+      'tcp',
+      'faketcp',
+      'faketcp-auto',
+    }.contains(transport)) {
+      return null;
+    }
+    // Validate the original pair before normalizing it to mobile UDP.
+    if (transport == 'faketcp' && lookRaw == 'quic') return null;
+    if (lookRaw == 'tls' &&
+        !const {'tcp', 'auto', 'faketcp'}.contains(transport)) {
+      return null;
+    }
     final look = _mobileLook(lookRaw);
     final sni = (q['sni'] ?? '').trim();
-    if (lookRaw.isNotEmpty && (look.isEmpty || sni.isEmpty)) return null;
+    if (lookRaw.isNotEmpty && look.isEmpty) return null;
     final also = (q['also'] ?? '').trim();
     final via = q['via'] ?? '';
     if (also.isNotEmpty &&
-        (via.isNotEmpty || !also.split(',').every(_validWay))) {
+        (via.isNotEmpty ||
+            transport == 'faketcp' ||
+            !also.split(',').every(_validWay))) {
       return null;
     }
     // Upstream omits obfs entirely when disabled. The manual form's
     // default must not silently change what a subscription requested.
     final obfsRaw = (q['obfs'] ?? '').trim().toLowerCase();
+    final obfs = !const {'', 'none', 'off', 'false', '0'}.contains(obfsRaw);
+    if (look.isNotEmpty && obfs) return null;
     final host = u.host.contains(':') ? '[${u.host}]' : u.host;
 
     return NodeConfig(
       name: name.isEmpty ? '$host:${u.port}' : name,
       server: '$host:${u.port}',
       password: pw,
-      obfs:
-          look.isEmpty &&
-          obfsRaw.isNotEmpty &&
-          !(obfsRaw == 'none' ||
-              obfsRaw == 'off' ||
-              obfsRaw == 'false' ||
-              obfsRaw == '0'),
+      obfs: obfs,
       obfsPrefix: obfsRaw == 'tls' ? 'tls' : 'none',
       paths: (int.tryParse(q['paths'] ?? '') ?? 4).clamp(1, 8),
       also: also,

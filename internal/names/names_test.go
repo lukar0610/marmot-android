@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/AFK-in-RL/tsubasa/checksum"
 )
 
 // query makes a question for name; with it, tests need no resolver to write one.
@@ -244,11 +246,11 @@ func TestUDPPacketRoundTripAndChecksums(t *testing.T) {
 		}
 		// Checked the way a receiver does: each sum, with its checksum in
 		// place, comes to all ones.
-		if s := fold(sum16(pkt[:20], 0)); s != 0 {
+		if s := checksum.Of(0, pkt[:20]); s != 0 {
 			t.Fatalf("IPv4 header checksum off by %#x", s)
 		}
 		udp := pkt[20:]
-		if s := fold(sum16(udp, sum16(pkt[12:20], 17+uint32(len(udp))))); s != 0 {
+		if s := checksum.Of(17+uint32(len(udp)), pkt[12:20], udp); s != 0 {
 			t.Fatalf("UDP checksum off by %#x", s)
 		}
 		if binary.BigEndian.Uint16(udp[6:]) == 0 {

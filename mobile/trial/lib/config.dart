@@ -160,9 +160,8 @@ String buildConfig(
     ..writeln('reorder = true');
   if (node.mtu > 0) b.writeln('mtu = ${node.mtu}');
   if (node.look.isNotEmpty) {
-    b
-      ..writeln('look = "quic"')
-      ..writeln('look-name = ${_quoted(node.sni)}');
+    b.writeln('look = "quic"');
+    if (node.sni.isNotEmpty) b.writeln('look-name = ${_quoted(node.sni)}');
   }
   b.writeln('');
 

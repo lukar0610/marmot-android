@@ -274,7 +274,7 @@ class YamabikoVpnService : VpnService() {
             }
             if (!running || stopping) break
             val answer = try {
-                JSONObject(mobile.Mobile.tunnelControl("GET", "/traffic/owners", ""))
+                JSONObject(mobile.Mobile.tunnelControlJSON("GET", "/traffic/owners", ""))
             } catch (_: Throwable) {
                 continue
             }
@@ -309,7 +309,7 @@ class YamabikoVpnService : VpnService() {
                 )
             }
             try {
-                mobile.Mobile.tunnelControl("POST", "/traffic/owners", out.toString())
+                mobile.Mobile.tunnelControlJSON("POST", "/traffic/owners", out.toString())
             } catch (_: Throwable) {
             }
         }

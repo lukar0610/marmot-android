@@ -21,6 +21,7 @@ import (
 
 	"github.com/AFK-in-RL/tsubasa/crypto"
 	"github.com/AFK-in-RL/tsubasa/link"
+	"github.com/AFK-in-RL/tsubasa/local"
 	"github.com/AFK-in-RL/tsubasa/logs"
 	"github.com/AFK-in-RL/tsubasa/relay"
 	"github.com/AFK-in-RL/tsubasa/sizing"
@@ -45,7 +46,7 @@ func (f *fakeControlTransport) SwitchTo(i int) error {
 }
 
 func TestLocalGuard(t *testing.T) {
-	h := localGuard(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	h := local.Guard(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }), lookable...)
 	cases := []struct {
 		name   string
 		remote string
@@ -65,7 +66,7 @@ func TestLocalGuard(t *testing.T) {
 		{"userinfo origin blocked", "127.0.0.1:5000", map[string]string{"Origin": "http://evil.example@localhost"}, http.StatusForbidden},
 	}
 	for _, c := range cases {
-		req := httptest.NewRequest("POST", "/switch?exit=x", nil)
+		req := httptest.NewRequest("GET", "/status", nil)
 		req.Host = "127.0.0.1:9301"
 		req.RemoteAddr = c.remote
 		for k, v := range c.hdr {
@@ -80,7 +81,7 @@ func TestLocalGuard(t *testing.T) {
 }
 
 func TestLocalGuardRejectsReboundHost(t *testing.T) {
-	h := localGuard(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	h := local.Guard(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }), lookable...)
 	for _, host := range []string{"evil.example:9301", "localhost.evil.example", "192.0.2.1:9301", ""} {
 		req := httptest.NewRequest(http.MethodGet, "/config", nil)
 		req.RemoteAddr = "127.0.0.1:5000"
@@ -105,12 +106,7 @@ func TestLocalGuardRejectsReboundHost(t *testing.T) {
 }
 
 func TestControlReadEndpointRequiresGET(t *testing.T) {
-	addr := freeTCPAddr(t)
-	stop, _, err := runControl(addr, &fakeControlTransport{}, []string{"a"}, "", nil, nil, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stop()
+	addr := controlForTest(t, &fakeControlTransport{}, []string{"a"}, "", nil)
 
 	req, err := http.NewRequest(http.MethodPost, "http://"+addr+"/status", nil)
 	if err != nil {
@@ -138,13 +134,8 @@ func TestControlReadEndpointRequiresGET(t *testing.T) {
 }
 
 func TestControlSwitchRequiresPOST(t *testing.T) {
-	addr := freeTCPAddr(t)
 	tr := &fakeControlTransport{}
-	stop, _, err := runControl(addr, tr, []string{"a", "b"}, "", nil, nil, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stop()
+	addr := controlForTest(t, tr, []string{"a", "b"}, "", nil)
 
 	client := &http.Client{Timeout: time.Second}
 	getResp, err := client.Get("http://" + addr + "/switch?exit=b")
@@ -212,12 +203,7 @@ func TestControlNodesLeavesFakeTCPUnderALookUnprobed(t *testing.T) {
 	if err := os.WriteFile(cfgPath, []byte(`nodes = ["tsubasa://pw@127.0.0.1:9?transport=faketcp&look=tls&sni=www.example.com#Fake"]`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	addr := freeTCPAddr(t)
-	stop, _, err := runControl(addr, &fakeControlTransport{}, []string{"a"}, cfgPath, nil, nil, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stop()
+	addr := controlForTest(t, &fakeControlTransport{}, []string{"a"}, cfgPath, nil)
 
 	resp, err := (&http.Client{Timeout: time.Second}).Get("http://" + addr + "/nodes")
 	if err != nil {
@@ -265,13 +251,10 @@ func TestControlNodesUsesGlobalPassword(t *testing.T) {
 	if err := os.WriteFile(cfgPath, []byte(contents), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	addr := freeTCPAddr(t)
-	stop, _, err := runControl(addr, &fakeControlTransport{}, []string{"a"}, cfgPath, nil, nil, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stop()
-	resp, err := (&http.Client{Timeout: 3 * time.Second}).Get("http://" + addr + "/nodes")
+	addr := controlForTest(t, &fakeControlTransport{}, []string{"a"}, cfgPath, nil)
+	// Allow the handler its six-second probe budget, including a cold key
+	// derivation under -race. Both nodes must still answer successfully.
+	resp, err := (&http.Client{Timeout: 8 * time.Second}).Get("http://" + addr + "/nodes")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,24 +318,36 @@ func TestControlNodesSaysTheLeastOfThree(t *testing.T) {
 	}
 	w, r := httptest.NewRecorder(), httptest.NewRequest("GET", "http://127.0.0.1/nodes", nil)
 	r.RemoteAddr = "127.0.0.1:1"
-	newControl(&fakeControlTransport{}, []string{"a"}, cfgPath, nil, nil, nil, nil).ServeHTTP(w, r)
+	newControl(&fakeControlTransport{}, []string{"a"}, cfgPath, nil, nil, nil).ServeHTTP(w, r)
 	var nodes []nodeStat
 	if err := json.Unmarshal(w.Body.Bytes(), &nodes); err != nil || len(nodes) != 1 || !nodes[0].OK || nodes[0].RTTms >= 250 || asked.Load() != 3 {
 		t.Fatalf("%s, asked %d times: %v", w.Body, asked.Load(), err)
 	}
 }
 
-func freeTCPAddr(t *testing.T) string {
+// Test the in-process control handler independently of the TCP listener,
+// which only exposes the read-only endpoints in lookable as of 313.43.
+func controlForTest(t *testing.T, tr relay.Transport, exits []string, path string, quit func()) string {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	srv := httptest.NewServer(newControl(tr, exits, path, nil, nil, quit))
+	t.Cleanup(srv.Close)
+	return srv.Listener.Addr().String()
+}
+
+func TestControlTCPIsReadOnly(t *testing.T) {
+	tr := &fakeControlTransport{}
+	h := local.Guard(newControl(tr, []string{"a", "b"}, "", nil, nil, nil), lookable...)
+	for _, q := range []struct{ method, target string }{
+		{"POST", "/switch?exit=b"}, {"POST", "/take"}, {"GET", "/config"}, {"GET", "/traffic/owners"},
+	} {
+		req := httptest.NewRequest(q.method, "http://localhost"+q.target, nil)
+		req.RemoteAddr = "127.0.0.1:5000"
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != http.StatusForbidden || tr.switches.Load() != 0 {
+			t.Fatalf("%s %s: %d, want 403 and no switch", q.method, q.target, w.Code)
+		}
 	}
-	addr := ln.Addr().String()
-	if err := ln.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return addr
 }
 
 func drain(rc io.ReadCloser) {
@@ -395,12 +390,7 @@ func TestControlNodesChecksPlainExits(t *testing.T) {
 		if err := os.WriteFile(cfgPath, []byte("password = \"plain-exit-password\"\n"+contents), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		addr := freeTCPAddr(t)
-		stop, _, err := runControl(addr, &fakeControlTransport{}, []string{"a"}, cfgPath, nil, nil, nil, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer stop()
+		addr := controlForTest(t, &fakeControlTransport{}, []string{"a"}, cfgPath, nil)
 		resp, err := (&http.Client{Timeout: 8 * time.Second}).Get("http://" + addr + "/nodes")
 		if err != nil {
 			t.Fatal(err)
@@ -465,12 +455,7 @@ func TestControlNodesChecksPlainExits(t *testing.T) {
 }
 
 func TestControlLogs(t *testing.T) {
-	addr := freeTCPAddr(t)
-	stop, _, err := runControl(addr, &fakeControlTransport{}, []string{"a"}, "", nil, nil, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stop()
+	addr := controlForTest(t, &fakeControlTransport{}, []string{"a"}, "", nil)
 	_, before := coreLog.After(0)
 	fmt.Fprintf(coreLog, "first of the test\nsecond of the test\n")
 	get := func(q string) (int, struct {
@@ -530,13 +515,8 @@ func TestControlQuit(t *testing.T) {
 		drain(resp.Body)
 		return resp.StatusCode
 	}
-	addr := freeTCPAddr(t)
 	asked := make(chan struct{}, 4)
-	stop, _, err := runControl(addr, &fakeControlTransport{}, []string{"a"}, "", nil, nil, nil, func() { asked <- struct{}{} })
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stop()
+	addr := controlForTest(t, &fakeControlTransport{}, []string{"a"}, "", func() { asked <- struct{}{} })
 	// Reading the address must not stop anything.
 	if code := post(addr, http.MethodGet); code != http.StatusMethodNotAllowed {
 		t.Fatalf("GET /quit: %d, want 405", code)
@@ -565,12 +545,7 @@ func TestControlQuit(t *testing.T) {
 	}
 
 	// With nothing to stop it by, it says so.
-	addr2 := freeTCPAddr(t)
-	stop2, _, err := runControl(addr2, &fakeControlTransport{}, []string{"a"}, "", nil, nil, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stop2()
+	addr2 := controlForTest(t, &fakeControlTransport{}, []string{"a"}, "", nil)
 	if code := post(addr2, http.MethodPost); code != http.StatusNotImplemented {
 		t.Fatalf("POST /quit with no way to stop: %d, want 501", code)
 	}
