@@ -29,6 +29,9 @@ const (
 // Node follows upstream, including the extra paths and tunnel address.
 type Node = upstream.Node
 
+// ParsePorts uses the same limits for global settings and individual links.
+func ParsePorts(list []string) ([]uint16, error) { return upstream.ParsePorts(list) }
+
 // ParseURI preserves Marmot's obfs=quic spelling (on, prefix none). Use
 // upstream validation for every other field, including look conflicts.
 func ParseURI(raw string) (Node, error) {

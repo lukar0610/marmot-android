@@ -357,6 +357,7 @@ rules = ["suffix,example.com,direct"]
 ipv6 = "direct"
 split = "client"
 refresh = "6h"
+geosite = "https://example.com/categories.dat"
 [apps]
 enabled = true
 smart-dns = "1.1.1.1"
@@ -403,6 +404,8 @@ active = "b"
 tun-addr = "10.9.0.2/24"
 look = "quic"
 look-name = "www.example.org"
+server-ports = [443, 8443]
+renew-flows = false
 `)
 	// The test's configs must name every key yamabiko knows, or it tests less
 	// than it says.
@@ -420,7 +423,18 @@ look-name = "www.example.org"
 		if err := validateYamabikoDoc(again); err != nil {
 			t.Fatal(err)
 		}
+		// 313.91 converts [apps].direct to route.rules; the obsolete smart
+		// and proxy groups no longer set policy.
+		if doc == full {
+			want := []string{"app,a.exe,direct", "suffix,example.com,direct"}
+			if got := again.Strs("route.rules"); !slices.Equal(got, want) {
+				t.Errorf("migrated route rules = %q, want %q", got, want)
+			}
+		}
 		for _, k := range doc.Keys() {
+			if strings.HasPrefix(k, "apps.") || doc == full && k == "route.rules" {
+				continue
+			}
 			if k == "cc.compete" || strings.HasPrefix(k, "tcp-") {
 				continue // read from the files that have it and not used: no longer written
 			}
@@ -507,7 +521,15 @@ func TestFieldsNodesAsFieldsAndThePassword(t *testing.T) {
 		t.Errorf("the countries a form may choose: %d of them", len(codes))
 	}
 	delete(defaults, "countries")
-	if got, _ := json.Marshal(defaults); string(got) != `{"dns":["1.1.1.1","8.8.8.8"],"names_domestic":["223.5.5.5","119.29.29.29"],"names_probe":["8.8.8.8","8.8.4.4"],"names_serve_stale":"1h0m0s","names_subnet":"101.80.0.0/24","route_refresh":"24h0m0s"}` {
+	for field, values := range map[string][]string{"kinds": ruleKinds(), "ways": ways} {
+		got, _ := json.Marshal(defaults[field])
+		want, _ := json.Marshal(values)
+		if !bytes.Equal(got, want) {
+			t.Errorf("defaults.%s = %s, want %s", field, got, want)
+		}
+		delete(defaults, field)
+	}
+	if got, _ := json.Marshal(defaults); string(got) != `{"dns":["1.1.1.1","8.8.8.8"],"names_domestic":["223.5.5.5","119.29.29.29"],"names_probe":["8.8.8.8","8.8.4.4"],"names_serve_stale":"1h0m0s","names_subnet":"101.80.0.0/24","route_geosite":"https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat","route_refresh":"24h0m0s"}` {
 		t.Errorf("defaults = %s", got)
 	}
 

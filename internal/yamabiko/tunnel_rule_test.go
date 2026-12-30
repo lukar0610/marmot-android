@@ -126,7 +126,7 @@ func TestEmptyListDownloadKeepsPreviousRules(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(body))
 		}))
-		_, fresh, err := fetchList(t.Context(), server.Client(), server.URL, path)
+		_, fresh, err := fetchList(t.Context(), server.Client(), names.ListUse{Value: server.URL, Path: path, Remote: true})
 		server.Close()
 		if err == nil || fresh {
 			t.Fatalf("accepted empty response %q", body)
@@ -158,7 +158,7 @@ func TestPhoneBookOnlyReplacesDomesticChinaAndKeepsTunnelDNS(t *testing.T) {
 }
 
 // The Android client stores IPs as route rules. They must pass through
-// splitRules, not just parse in isolation via names.Rules.Add.
+// readRules, not just parse in isolation via names.Rules.Add.
 func TestAndroidManualIPWithEmptyPackAndStructuredNode(t *testing.T) {
 	t.Setenv("TSUBASA_PASSWORD", "")
 	dir := t.TempDir()
@@ -167,12 +167,12 @@ func TestAndroidManualIPWithEmptyPackAndStructuredNode(t *testing.T) {
 	}
 	d := mustDoc(t, `
 password = "pw"
-nodes = ["tsubasa://pw@192.0.2.1:443?look=quic&hello=browser&sni=site.example#A%252FB"]
+nodes = ["tsubasa://pw@192.0.2.1:443?look=quic&hello=browser&sni=site.example%2Cother.example&ports=443%2C8443#A%252FB"]
 active = "A%2FB"
 transport = "udp"
 tun-addr = "10.9.0.2/24"
 look = "quic"
-look-name = "site.example"
+look-name = "site.example,other.example"
 [obfs]
 enabled = false
 [route]
@@ -181,19 +181,22 @@ split = "client"
 ipv6 = "block"
 rules = ["cidr,198.51.100.7/32,direct", "list,greatfire.txt,proxy"]
 `)
-	pre, err := prepare(d, false)
+	pre, err := prepareForSystem(d)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !pre.haveNode || pre.activeNode.Name != "A%2FB" || !pre.activeNodeBuild.Cfg.TwoKeys {
 		t.Fatal("lost active node or browser hello")
 	}
-	if _, err := nameRules(d, filepath.Join(dir, "yamabiko.toml")); err != nil {
+	if got := pre.activeNodeBuild.Cfg.LookName; got != "site.example,other.example" {
+		t.Fatalf("browser names = %q", got)
+	}
+	rs, err := readRules(d, filepath.Join(dir, "yamabiko.toml"), true)
+	if err != nil {
 		t.Fatal(err)
 	}
-	addrRules, _ := splitRules(d.Strs("route.rules"))
-	if len(addrRules) != 1 || addrRules[0] != "cidr,198.51.100.7/32,direct" {
-		t.Fatalf("manual rules: %v", addrRules)
+	if rule := rs.where.Net(netip.MustParseAddr("198.51.100.7")); rule == nil || rule.Verdict != names.Direct {
+		t.Fatalf("manual rule: %v", rule)
 	}
 }
 
@@ -238,19 +241,25 @@ func TestPhoneRoutesFollowCurrentRulesAndIPBook(t *testing.T) {
 	r := &directRouter{
 		chinaBook: func() []string { return book },
 		meter:     traffic.New(),
-		listed: func(a netip.Addr) (*names.Rule, int) {
-			switch a.String() {
-			case "192.0.2.8", "203.0.113.1":
-				return &names.Rule{Verdict: names.Proxy}, 32
-			case "203.0.113.2":
-				return &names.Rule{Verdict: names.Block}, 32
-			}
-			return nil, 0
-		},
+	}
+	dir := t.TempDir()
+	for path, body := range map[string]string{"far.txt": "192.0.2.8\n203.0.113.1\n", "deny.txt": "203.0.113.2\n"} {
+		if err := os.WriteFile(filepath.Join(dir, path), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	apply := func(rules string) {
 		t.Helper()
+		if rules != "" {
+			rules += ", "
+		}
+		rules += `"list,far.txt,proxy", "list,deny.txt,block"`
 		d := mustDoc(t, "dns = [\"192.0.2.53\"]\n[route]\nchina-direct = true\nrules = ["+rules+"]\n")
+		rs, err := readRules(d, filepath.Join(dir, "yamabiko.toml"), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.listed = names.New(names.Options{Rules: rs.where}).NetOut
 		if err := r.goBy(d); err != nil {
 			t.Fatal(err)
 		}

@@ -389,16 +389,16 @@ func TestRulesRefuseWhatTheyCannotRead(t *testing.T) {
 		"domain,-,direct,extra",        // the verdict field is "direct,extra"
 		"keyword,,block",               // nothing
 		"keyword,two words,block",      // a space
-		"geosite,cn,direct",            // no such kind
+		"not-a-rule,cn,direct",         // no such kind
 		"list,no-such-file.txt,direct", // nothing to read
 	} {
 		if err := NewRules().Add(bad, t.TempDir()); err == nil {
 			t.Errorf("rule %q was accepted", bad)
 		}
 	}
-	for kind, want := range map[string]bool{"domain": true, "Suffix": true, " domain-keyword ": true, "list": true, "full": true, "cidr": false, "ip-cidr": false, "": false} {
-		if IsNameRule(kind) != want {
-			t.Errorf("IsNameRule(%q) = %v", kind, !want)
+	for kind, want := range map[string]bool{"domain": true, "Suffix": true, " domain-keyword ": true, "list": true, "full": true, "cidr": true, "ip-cidr": true, "": false} {
+		if Reads(kind) != want {
+			t.Errorf("Reads(%q) = %v", kind, !want)
 		}
 	}
 	for line, ok := range map[string]bool{
@@ -409,13 +409,25 @@ func TestRulesRefuseWhatTheyCannotRead(t *testing.T) {
 		"suffix,exa mple.com,proxy":    false,
 		"cidr,10.0.0.0/8,direct":       true, // manual IPv4 direct rule
 	} {
-		if err := CheckRule(line); (err == nil) != ok {
+		if err := NewRules().Check(line, ""); (err == nil) != ok {
 			t.Errorf("CheckRule(%q) = %v", line, err)
 		}
 	}
 	if v, ok := ParseVerdict(" REJECT "); !ok || v != Block {
 		t.Errorf("reject is another word for block: got %v %v", v, ok)
 	}
+}
+
+// 313.91 reports the winning rule via Net and the adapter prefixes via Networks.
+func networkBits(r *Rules, addr netip.Addr) int {
+	out, in := r.Networks()
+	bits := -1
+	for _, p := range append(out, in...) {
+		if p.Contains(addr) {
+			bits = max(bits, p.Bits())
+		}
+	}
+	return bits
 }
 
 func TestManualIPv4CIDRDirectRules(t *testing.T) {
@@ -426,17 +438,18 @@ func TestManualIPv4CIDRDirectRules(t *testing.T) {
 		}
 	}
 	for addr, wantBits := range map[string]int{"192.0.2.1": 24, "192.0.2.254": 24, "198.51.100.9": 32} {
-		rule, bits := r.Net(netip.MustParseAddr(addr))
+		rule := r.Net(netip.MustParseAddr(addr))
+		bits := networkBits(r, netip.MustParseAddr(addr))
 		if rule == nil || rule.Verdict != Direct || bits != wantBits {
 			t.Errorf("Net(%s) = %+v /%d, want direct /%d", addr, rule, bits, wantBits)
 		}
 	}
 	for _, addr := range []string{"192.0.3.1", "198.51.100.10"} {
-		if rule, _ := r.Net(netip.MustParseAddr(addr)); rule != nil {
+		if rule := r.Net(netip.MustParseAddr(addr)); rule != nil {
 			t.Errorf("Net(%s) unexpectedly matched %+v", addr, rule)
 		}
 	}
-	for _, line := range []string{"cidr,2001:db8::/32,direct", "cidr,192.0.2.0/24,proxy", "cidr,broken,direct"} {
+	for _, line := range []string{"cidr,2001:db8::/192,direct", "cidr,192.0.2.0/33,proxy", "cidr,broken,direct"} {
 		if err := NewRules().Add(line, ""); err == nil {
 			t.Errorf("Add(%q) unexpectedly succeeded", line)
 		}
@@ -558,7 +571,8 @@ func TestListFilesInTheFormsTheyComeIn(t *testing.T) {
 		"10.0.0.1":      "",
 	} {
 		got := ""
-		if rule, bits := nr.Net(netip.MustParseAddr(addr)); rule != nil {
+		if rule := nr.Net(netip.MustParseAddr(addr)); rule != nil {
+			bits := networkBits(nr, netip.MustParseAddr(addr))
 			got = rule.Verdict.String()
 			if rule.Lane != "" {
 				got = rule.Lane
@@ -581,7 +595,7 @@ func TestListFilesInTheFormsTheyComeIn(t *testing.T) {
 	if list(outside) != "192.0.2.0/24 203.0.113.128/25" || list(inside) != "198.51.100.0/24 203.0.113.0/24" {
 		t.Errorf("networks: outside %s, inside %s", list(outside), list(inside))
 	}
-	if rule, _ := (*Rules)(nil).Net(netip.MustParseAddr("192.0.2.9")); rule != nil {
+	if rule := (*Rules)(nil).Net(netip.MustParseAddr("192.0.2.9")); rule != nil {
 		t.Error("no rules have a network")
 	}
 	// A network two lists name is one rule: four networks, and home.example.
@@ -661,11 +675,11 @@ func TestAListAtAnAddressIsReadFromItsCopy(t *testing.T) {
 		if err := NewRules().Add("list,"+bad+",block", dir); err == nil {
 			t.Errorf("Add took %q", bad)
 		}
-		if err := CheckRule("list," + bad + ",block"); err == nil {
+		if err := NewRules().Check("list,"+bad+",block", ""); err == nil {
 			t.Errorf("CheckRule took %q", bad)
 		}
 	}
-	if err := CheckRule("list," + at + ",block"); err != nil {
+	if err := NewRules().Check("list,"+at+",block", ""); err != nil {
 		t.Errorf("CheckRule: %v", err)
 	}
 }
@@ -707,7 +721,7 @@ func TestTableRoutesOnlyWhereNameAndAddressDisagree(t *testing.T) {
 		{"nobody.com", None, "203.0.113.3", nil},
 		{"nobody.cn", None, "198.18.0.3", nil},
 	} {
-		if got := tb.learn(now, c.name, c.verdict, true, addrs(60, c.addr)); !reflect.DeepEqual(got, c.want) {
+		if got := tb.learn(now, c.name, c.verdict, "", true, false, addrs(60, c.addr)); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s -> %s: changes %v, want %v", c.name, c.addr, got, c.want)
 		}
 	}
@@ -719,13 +733,13 @@ func TestTableRoutesOnlyWhereNameAndAddressDisagree(t *testing.T) {
 	for _, a := range []string{"10.1.2.3", "192.168.1.1", "172.16.0.1", "127.0.0.1", "169.254.1.1", "100.64.0.1", "100.127.255.255",
 		"224.0.0.1", "0.0.0.0", "255.255.255.255", "203.0.113.99"} {
 		for _, v := range []Verdict{Direct, Proxy} {
-			if got := tb.learn(now, "x.example", v, true, addrs(60, a)); got != nil {
+			if got := tb.learn(now, "x.example", v, "", true, false, addrs(60, a)); got != nil {
 				t.Errorf("%v to %s made a route: %v", v, a, got)
 			}
 		}
 	}
 	for _, a := range []string{"100.63.255.255", "100.128.0.0"} { // either side of carrier NAT
-		if got := tb.learn(now, "edge.example", Direct, true, addrs(60, a)); len(got) != 1 {
+		if got := tb.learn(now, "edge.example", Direct, "", true, false, addrs(60, a)); len(got) != 1 {
 			t.Errorf("%s is a public address and got no route: %v", a, got)
 		}
 	}
@@ -739,10 +753,10 @@ func TestTableTheTunnelWinsAnAddress(t *testing.T) {
 	// A name ruled direct takes it out; then a name nothing rules resolves
 	// there too, and it goes back in.
 	tb := testTable(t)
-	if got := tb.learn(now, "direct.example", Direct, true, addrs(60, x.String())); !reflect.DeepEqual(got, []change{{x, routeDirect, routeNone}}) {
+	if got := tb.learn(now, "direct.example", Direct, "", true, false, addrs(60, x.String())); !reflect.DeepEqual(got, []change{{x, routeDirect, routeNone}}) {
 		t.Fatalf("direct first: %v", got)
 	}
-	if got := tb.learn(now, "other.example", None, true, addrs(60, x.String())); !reflect.DeepEqual(got, []change{{x, routeNone, routeDirect}}) {
+	if got := tb.learn(now, "other.example", None, "", true, false, addrs(60, x.String())); !reflect.DeepEqual(got, []change{{x, routeNone, routeDirect}}) {
 		t.Fatalf("then a name nothing rules: %v, want the direct route taken out", got)
 	}
 	if tb.conflicts != 0 {
@@ -750,10 +764,10 @@ func TestTableTheTunnelWinsAnAddress(t *testing.T) {
 	}
 	// The other way round, the direct name never gets its route, and that is counted.
 	tb = testTable(t)
-	if got := tb.learn(now, "other.example", None, true, addrs(60, x.String())); got != nil {
+	if got := tb.learn(now, "other.example", None, "", true, false, addrs(60, x.String())); got != nil {
 		t.Fatalf("a name nothing rules, first: %v", got)
 	}
-	if got := tb.learn(now, "direct.example", Direct, true, addrs(60, x.String())); got != nil {
+	if got := tb.learn(now, "direct.example", Direct, "", true, false, addrs(60, x.String())); got != nil {
 		t.Fatalf("direct second: %v, want no route", got)
 	}
 	if tb.conflicts != 1 {
@@ -762,7 +776,7 @@ func TestTableTheTunnelWinsAnAddress(t *testing.T) {
 	// With no rule that says direct there is nothing to hold an address
 	// against, and names nothing rules are not recorded at all.
 	tb = testTable(t)
-	tb.learn(now, "other.example", None, false, addrs(60, x.String()))
+	tb.learn(now, "other.example", None, "", false, false, addrs(60, x.String()))
 	if len(tb.entries) != 0 {
 		t.Fatalf("%d addresses recorded for names that can change nothing", len(tb.entries))
 	}
@@ -770,10 +784,10 @@ func TestTableTheTunnelWinsAnAddress(t *testing.T) {
 	// direct name beside it changes nothing.
 	home := netip.MustParseAddr("198.18.0.9")
 	tb = testTable(t)
-	if got := tb.learn(now, "proxy.example", Proxy, true, addrs(60, home.String())); !reflect.DeepEqual(got, []change{{home, routeTunnel, routeNone}}) {
+	if got := tb.learn(now, "proxy.example", Proxy, "", true, false, addrs(60, home.String())); !reflect.DeepEqual(got, []change{{home, routeTunnel, routeNone}}) {
 		t.Fatalf("proxy on a direct address: %v", got)
 	}
-	if got := tb.learn(now, "direct.example", Direct, true, addrs(60, home.String())); got != nil {
+	if got := tb.learn(now, "direct.example", Direct, "", true, false, addrs(60, home.String())); got != nil {
 		t.Fatalf("a direct name beside it: %v", got)
 	}
 }
@@ -782,13 +796,13 @@ func TestTableLetsGoWhenAnswersRunOut(t *testing.T) {
 	tb := testTable(t)
 	t0 := time.Unix(1000, 0)
 	a, b := netip.MustParseAddr("203.0.113.5"), netip.MustParseAddr("203.0.113.6")
-	tb.learn(t0, "short.example", Direct, true, addrs(60, a.String()))  // held for the hour
-	tb.learn(t0, "long.example", Direct, true, addrs(7200, b.String())) // held for its two hours
+	tb.learn(t0, "short.example", Direct, "", true, false, addrs(60, a.String()))  // held for the hour
+	tb.learn(t0, "long.example", Direct, "", true, false, addrs(7200, b.String())) // held for its two hours
 	if got := tb.sweep(t0.Add(59 * time.Minute)); got != nil {
 		t.Fatalf("before the hour: %v", got)
 	}
 	// Seen again, its hour starts again.
-	tb.learn(t0.Add(30*time.Minute), "short.example", Direct, true, addrs(60, a.String()))
+	tb.learn(t0.Add(30*time.Minute), "short.example", Direct, "", true, false, addrs(60, a.String()))
 	if got := tb.sweep(t0.Add(61 * time.Minute)); got != nil {
 		t.Fatalf("an hour after the first sight, half an hour after the second: %v", got)
 	}
@@ -807,8 +821,8 @@ func TestTableLetsGoWhenAnswersRunOut(t *testing.T) {
 	// When the name that held an address in the tunnel runs out, the direct
 	// name beside it gets its route.
 	tb = testTable(t)
-	tb.learn(t0, "veto.example", None, true, addrs(60, a.String()))
-	tb.learn(t0.Add(30*time.Minute), "direct.example", Direct, true, addrs(60, a.String()))
+	tb.learn(t0, "veto.example", None, "", true, false, addrs(60, a.String()))
+	tb.learn(t0.Add(30*time.Minute), "direct.example", Direct, "", true, false, addrs(60, a.String()))
 	if got := tb.sweep(t0.Add(61 * time.Minute)); !reflect.DeepEqual(got, []change{{a, routeDirect, routeNone}}) {
 		t.Fatalf("after the veto ran out: %v", got)
 	}
@@ -819,10 +833,10 @@ func TestTableIsBoundedAndForgets(t *testing.T) {
 	tb.max = 3
 	t0 := time.Unix(1000, 0)
 	for i, a := range []string{"203.0.113.1", "203.0.113.2", "203.0.113.3"} {
-		tb.learn(t0.Add(time.Duration(i)*time.Second), "n.example", Direct, true, addrs(60, a))
+		tb.learn(t0.Add(time.Duration(i)*time.Second), "n.example", Direct, "", true, false, addrs(60, a))
 	}
 	// A fourth pushes out the one seen longest ago, with its route.
-	got := tb.learn(t0.Add(10*time.Second), "n.example", Direct, true, addrs(60, "203.0.113.4"))
+	got := tb.learn(t0.Add(10*time.Second), "n.example", Direct, "", true, false, addrs(60, "203.0.113.4"))
 	want := []change{{netip.MustParseAddr("203.0.113.1"), routeNone, routeDirect}, {netip.MustParseAddr("203.0.113.4"), routeDirect, routeNone}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("a fourth address: %v, want %v", got, want)
@@ -848,12 +862,12 @@ func TestTableFloodsDoNotEvictRoutes(t *testing.T) {
 	tb.max = 64
 	t0 := time.Unix(1000, 0)
 	home := netip.MustParseAddr("198.18.0.1")
-	if got := tb.learn(t0, "proxy.example", Proxy, true, addrs(60, home.String())); len(got) != 1 {
+	if got := tb.learn(t0, "proxy.example", Proxy, "", true, false, addrs(60, home.String())); len(got) != 1 {
 		t.Fatalf("the proxy route: %v", got)
 	}
 	for i := 0; i < 5000; i++ {
 		a := netip.AddrFrom4([4]byte{203, 0, byte(i >> 8), byte(i)})
-		for _, c := range tb.learn(t0.Add(time.Duration(i)*time.Millisecond), "r.example", None, true, addrs(60, a.String())) {
+		for _, c := range tb.learn(t0.Add(time.Duration(i)*time.Millisecond), "r.example", None, "", true, false, addrs(60, a.String())) {
 			if c.Addr == home {
 				t.Fatalf("answer %d took out the route that was needed: %+v", i, c)
 			}
@@ -874,13 +888,13 @@ func TestTableManyNamesOnOneAddressStayCheap(t *testing.T) {
 	a := netip.MustParseAddr("203.0.113.9")
 	start := time.Now()
 	for i := 0; i < 50000; i++ {
-		tb.learn(t0, fmt.Sprintf("n%d.example", i), None, true, addrs(60, a.String()))
+		tb.learn(t0, fmt.Sprintf("n%d.example", i), None, "", true, false, addrs(60, a.String()))
 	}
 	if d := time.Since(start); d > time.Second {
 		t.Fatalf("50000 names on one address took %v", d)
 	}
 	// And they still hold it in the tunnel against a direct name.
-	if got := tb.learn(t0, "direct.example", Direct, true, addrs(60, a.String())); got != nil {
+	if got := tb.learn(t0, "direct.example", Direct, "", true, false, addrs(60, a.String())); got != nil {
 		t.Fatalf("a direct route over an address held in the tunnel: %v", got)
 	}
 }

@@ -102,6 +102,39 @@ void main() {
       messenger.setMockMethodCallHandler(channel, null);
     });
 
+    test(
+      'refresh, Compose edit and reload preserve ports and multiple SNI',
+      () async {
+        final original = a.copyWith(subscriptionName: 'A', ports: '80');
+        final feed = AppState.parseSubscriptionText(
+          'tsubasa://pw@a.test:443?ports=443%2C8443&look=quic'
+          '&sni=one.example%2Ctwo.example#A',
+        );
+        state.nodes = mergeSubscription([original], 0, feed).nodes;
+        final bridge = NodeDetailsBridge();
+        final form = bridge.read(state, 'edit', 0)['nodeDetails'] as Map;
+        expect(
+          await bridge.handle(state, 'node.edit', {
+            ...form,
+            'name': 'Renamed',
+            'password': '',
+          }, 0),
+          'back',
+        );
+        final prefs = await SharedPreferences.getInstance();
+        final stored = NodeConfig.fromJson(
+          jsonDecode(prefs.getString('nodes')!).single,
+        );
+        final shared = NodeConfig.fromLink(stored.toLink())!;
+        expect(shared.name, 'Renamed');
+        expect(shared.ports, '443,8443');
+        expect(shared.sni, 'one.example,two.example');
+        final cfg = buildConfig(stored, split: SplitMode.rule);
+        expect(cfg, contains('look-name = "one.example,two.example"'));
+        expect(cfg, contains('nodes = ["${stored.toLink()}"]'));
+      },
+    );
+
     test('Compose can clear the SNI on a 313.43 browser node', () async {
       final bridge = NodeDetailsBridge();
       final imported = await bridge.handle(state, 'node.import', {

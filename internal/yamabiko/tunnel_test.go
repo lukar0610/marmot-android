@@ -323,14 +323,16 @@ func TestRunTunnelRefusesWhatItCannotDo(t *testing.T) {
 	for _, bad := range []struct{ name, text, want string }{
 		{"the proxy mode", head + "socks-listen = \"127.0.0.1:39999\"\n", "socks-listen"},
 		{"a transport under TCP headers", head + "transport = \"faketcp\"\n", "system's: udp"},
-		{"rules by application", head + "[apps]\nenabled = true\ndirect = [\"a.exe\"]\n", "[apps]"},
-		{"an address rule for an application's group", head + "[route]\nrules = [\"cidr,8.8.8.0/24,smart\"]\n", "direct or names a lane"},
+		{"rules by application", head + "[apps]\nenabled = true\ndirect = [\"a.exe\"]\n", "rules about programs"},
+		{"application in route.rules", head + "[route]\nrules = [\"app,a.exe,direct\"]\n", "rules about programs"},
 		{"a split that is neither", head + "[route]\nsplit = \"both\"\n", "route.split"},
 		{"a gateway", head + "[gateway]\nenabled = true\n", "gateway"},
 		{"no address for the adapter", "exits = [\"a=192.0.2.1:9000\"]\npassword = \"x\"\n", "tun-addr"},
 		{"not a configuration", "exits = [", ""},
 	} {
-		err := RunTunnel(context.Background(), []byte(bad.text), &phone{}, TunnelOptions{}, nil)
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		err := RunTunnel(ctx, []byte(bad.text), &phone{}, TunnelOptions{}, nil)
+		cancel()
 		if err == nil || !strings.Contains(err.Error(), bad.want) {
 			t.Errorf("%s: RunTunnel returned %v, want an error naming %q", bad.name, err, bad.want)
 		}
@@ -772,7 +774,7 @@ func TestTheListsNetworksStandOverTheDirectOnes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dr := &directRouter{static: static, hosts: map[netip.Addr]bool{}, listed: names.New(names.Options{Rules: rules}).Net}
+	dr := &directRouter{static: static, hosts: map[netip.Addr]bool{}, listed: names.New(names.Options{Rules: rules}).NetOut}
 	for addr, want := range map[string]bool{
 		"203.0.113.9":   true,  // a direct network
 		"203.0.113.200": false, // a list sends its half through the tunnel

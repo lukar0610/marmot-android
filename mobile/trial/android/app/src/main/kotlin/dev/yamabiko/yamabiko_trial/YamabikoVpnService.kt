@@ -117,6 +117,10 @@ class YamabikoVpnService : VpnService() {
             // must not let other applications bypass the VPN on disconnect.
             override fun changeSettings(settings: String) = Unit
 
+            // Android exposes no per-VPN native memory allowance. The Java
+            // heap limit is not a Go memory budget; use the core's fallback.
+            override fun memoryLeft(): Long = 0L
+
             override fun writePacket(packet: ByteArray) {
                 val o = out ?: return
                 synchronized(writeLock) {

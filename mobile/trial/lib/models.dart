@@ -26,6 +26,23 @@ bool _validWay(String value) {
       InternetAddress.tryParse(pair[1] ?? pair[2]!) != null;
 }
 
+// Match subscribe.ParsePorts: at most eight distinct, nonzero UDP ports.
+bool _validPorts(String value) {
+  final parts = value.split(',');
+  if (parts.length > 8) return false;
+  final seen = <int>{};
+  final decimal = RegExp(r'^[0-9]+$');
+  for (final part in parts) {
+    final text = part.trim();
+    if (!decimal.hasMatch(text)) return false;
+    final port = int.tryParse(text, radix: 10);
+    if (port == null || port < 1 || port > 65535 || !seen.add(port)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 class NodeConfig {
   final String name;
   final String server; // host:port
@@ -43,8 +60,10 @@ class NodeConfig {
   // subscriptions to the server's companion UDP listener.
   String get transport => 'udp';
   final String also; // Additional server addresses from a 312 share link.
+  final String ports; // Comma-separated UDP ports managed by the core, not hop.
   final String via; // Relay credential: never render it in the UI.
-  bool get needsNodeSpec => also.isNotEmpty || via.isNotEmpty;
+  bool get needsNodeSpec =>
+      also.isNotEmpty || ports.isNotEmpty || via.isNotEmpty;
   final String hop; // 端口跳跃, e.g. "15000-15999"
   final int hopInterval; // 端口跳跃 interval in seconds
   final bool fec; // FEC on
@@ -63,6 +82,7 @@ class NodeConfig {
     this.obfsPrefix = 'none',
     this.paths = 4,
     this.also = '',
+    this.ports = '',
     this.via = '',
     this.hop = '',
     this.hopInterval = 30,
@@ -120,7 +140,10 @@ class NodeConfig {
     final Map<String, String> q;
     try {
       pw = Uri.decodeComponent(u.userInfo);
-      q = u.queryParameters;
+      // Go's url.Values.Get uses the first occurrence of each parameter.
+      q = u.queryParametersAll.map(
+        (key, values) => MapEntry(key, values.first),
+      );
       name = Uri.decodeComponent(u.fragment).trim();
     } on FormatException {
       return null;
@@ -147,7 +170,15 @@ class NodeConfig {
     final sni = (q['sni'] ?? '').trim();
     if (lookRaw.isNotEmpty && look.isEmpty) return null;
     final also = (q['also'] ?? '').trim();
+    final ports = q['ports'] ?? '';
     final via = q['via'] ?? '';
+    // Upstream reads legacy tcp as UDP, but not the old mobile auto alias.
+    if (ports.isNotEmpty &&
+        (via.isNotEmpty ||
+            !const {'', 'udp', 'tcp', 'faketcp-auto'}.contains(transport) ||
+            !_validPorts(ports))) {
+      return null;
+    }
     if (also.isNotEmpty &&
         (via.isNotEmpty ||
             transport == 'faketcp' ||
@@ -169,6 +200,7 @@ class NodeConfig {
       obfsPrefix: obfsRaw == 'tls' ? 'tls' : 'none',
       paths: (int.tryParse(q['paths'] ?? '') ?? 4).clamp(1, 8),
       also: also,
+      ports: ports,
       via: via,
       hop: (q['hop'] ?? '').trim(),
       fec: (q['fec'] ?? 'true').toLowerCase() != 'false',
@@ -194,6 +226,7 @@ class NodeConfig {
       q['obfs'] = obfs ? (obfsPrefix == 'tls' ? 'tls' : 'quic') : 'none';
     }
     if (also.isNotEmpty) q['also'] = also;
+    if (ports.isNotEmpty) q['ports'] = ports;
     if (via.isNotEmpty) q['via'] = via;
     if (paths != 4) q['paths'] = '$paths';
     if (hop.isNotEmpty) q['hop'] = hop;
@@ -224,6 +257,7 @@ class NodeConfig {
     'paths': paths,
     'transport': transport,
     if (also.isNotEmpty) 'also': also,
+    if (ports.isNotEmpty) 'ports': ports,
     if (via.isNotEmpty) 'via': via,
     'hop': hop,
     'hopInterval': hopInterval,
@@ -244,6 +278,7 @@ class NodeConfig {
     obfsPrefix: j['obfsPrefix'] as String? ?? 'none',
     paths: (j['paths'] as num?)?.toInt() ?? 4,
     also: j['also'] as String? ?? '',
+    ports: j['ports'] as String? ?? '',
     via: j['via'] as String? ?? '',
     hop: j['hop'] as String? ?? '',
     hopInterval: (j['hopInterval'] as num?)?.toInt() ?? 30,
@@ -266,6 +301,7 @@ class NodeConfig {
     String? obfsPrefix,
     int? paths,
     String? also,
+    String? ports,
     String? via,
     String? hop,
     int? hopInterval,
@@ -284,6 +320,7 @@ class NodeConfig {
     obfsPrefix: obfsPrefix ?? this.obfsPrefix,
     paths: paths ?? this.paths,
     also: also ?? this.also,
+    ports: ports ?? this.ports,
     via: via ?? this.via,
     hop: hop ?? this.hop,
     hopInterval: hopInterval ?? this.hopInterval,

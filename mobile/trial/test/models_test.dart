@@ -112,6 +112,62 @@ void main() {
       }
     });
 
+    test('313.91 validates UDP port lists before mobile normalization', () {
+      NodeConfig? parse(String query) =>
+          NodeConfig.fromLink('tsubasa://pw@h:443?$query');
+      for (final ports in [
+        '0',
+        '65536',
+        '-1',
+        '%2B1',
+        '0x50',
+        '1-2',
+        '%20',
+        '1,',
+        ',1',
+        '1,,2',
+        '80,080',
+        '1,2,3,4,5,6,7,8,9',
+      ]) {
+        expect(parse('ports=$ports'), isNull, reason: ports);
+      }
+      for (final query in ['via=p', 'transport=faketcp', 'transport=auto']) {
+        expect(parse('ports=80&$query'), isNull, reason: query);
+      }
+      expect(parse('ports=')!.toLink(), isNot(contains('ports=')));
+      expect(parse('ports=80&ports=81')!.ports, '80');
+      expect(parse('transport=tcp&ports=80')!.ports, '80');
+      final n = parse(
+        'transport=faketcp-auto&also=192.0.2.1'
+        '&ports=1,%20002%20,3,4,5,6,7,65535',
+      )!;
+      expect(n.ports, '1, 002 ,3,4,5,6,7,65535');
+      expect(NodeConfig.fromLink(n.toLink())!.ports, n.ports);
+    });
+
+    test('UDP ports stay per node and take precedence over hop ranges', () {
+      final a = NodeConfig.fromLink(
+        'tsubasa://pw@h:443?ports=80,8080&hop=1000-1001#A',
+      )!;
+      final b = a.copyWith(name: 'B', ports: '8443');
+      expect(a.needsNodeSpec, isTrue);
+      expect(hopExitNames(a), isEmpty);
+      expect(exitList(a), [('A', 'h:443')]);
+      final single = buildConfig(a, split: SplitMode.global);
+      expect(single, contains('nodes = ["${a.toLink()}"]'));
+      expect(single, contains('active = "A"'));
+      expect(single, isNot(contains('exits =')));
+      final lanes = buildConfig(
+        a,
+        split: SplitMode.rule,
+        lanes: {'work': 'B'},
+        nodes: [a, b],
+      );
+      expect(lanes, contains('nodes = ["${a.toLink()}", "${b.toLink()}"]'));
+      expect(lanes, contains('[lanes]\nwork = "B"'));
+      expect(lanes, isNot(contains('server-ports')));
+    });
+
     test('313.43 mobile transports use UDP with optional SNI', () {
       for (final query in [
         'look=quic',

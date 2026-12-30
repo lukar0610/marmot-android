@@ -6,11 +6,15 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/AFK-in-RL/tsubasa/conf"
+	"github.com/AFK-in-RL/tsubasa/procmatch"
 	"github.com/AFK-in-RL/yamabiko/internal/approute"
+	"github.com/AFK-in-RL/yamabiko/internal/names"
 )
 
 func TestValidateYamabikoDoc(t *testing.T) {
@@ -186,8 +190,7 @@ func TestExampleConfigsValidate(t *testing.T) {
 				t.Fatalf("semantic validation: %v", err)
 			}
 			if path == "../../yamabiko.example.toml" { // copied on every system, some of which have no routing by application
-				addrRules, _ := splitRules(d.Strs("route.rules"))
-				if p, err := appPolicy(d, addrRules); err != nil || !p.Empty() {
+				if rs, err := readRules(d, path, false); err != nil || rs.who.Reads["app"] {
 					t.Fatalf("it asks for routing by application (%v)", err)
 				}
 			}
@@ -197,20 +200,23 @@ func TestExampleConfigsValidate(t *testing.T) {
 
 // [apps] turned off is off, also beside an address rule, which needs no [apps].
 func TestAppsTurnedOffHaveNoSay(t *testing.T) {
-	for on, want := range map[string]approute.Bucket{"true": approute.Direct, "false": approute.Proxy} {
-		d, err := conf.Parse([]byte("[apps]\nenabled = " + on + "\ndirect = [\"game.exe\"]\n"))
+	for on, want := range map[string]string{"true": approute.Direct, "false": ""} {
+		d := mustDoc(t, `[route]
+rules = ["cidr,203.0.113.0/24,direct"]
+[apps]
+enabled = `+on+`
+direct = ["game.exe"]
+`)
+		rs, err := readRules(d, "", true)
 		if err != nil {
 			t.Fatal(err)
 		}
-		p, err := appPolicy(d, []string{"cidr,203.0.113.0/24,direct"})
-		if err != nil {
-			t.Fatal(err)
+		known := approute.Known{Program: &procmatch.Process{Name: "game.exe"}}
+		if got, lacks := rs.who.Of(approute.Flow{}, known, rs.where, time.Now()); lacks || got.To != want {
+			t.Errorf("enabled = %s: game.exe goes %v, want %q", on, got, want)
 		}
-		if got, _ := p.Lookup("game.exe"); got != want {
-			t.Errorf("enabled = %s: game.exe goes %v, want %v", on, got, want)
-		}
-		if got, ok := p.MatchIP(netip.MustParseAddr("203.0.113.9")); !ok || got != approute.Direct {
-			t.Errorf("enabled = %s: the address rule sends its network %v", on, got)
+		if rule := rs.where.Net(netip.MustParseAddr("203.0.113.9")); rule == nil || rule.Verdict != names.Direct {
+			t.Errorf("enabled = %s: the address rule sends its network %v", on, rule)
 		}
 	}
 }
@@ -348,7 +354,7 @@ func TestAndroidLanesConfigValidates(t *testing.T) {
 	cfg := `
 password = "pw"
 verbose = true
-nodes = ["tsubasa://pw@203.0.113.45:15300?obfs=quic#NL", "tsubasa://q@203.0.113.7:15300?obfs=tls#JP"]
+nodes = ["tsubasa://pw@203.0.113.45:15300?obfs=quic&ports=443%2C8443#NL", "tsubasa://q@203.0.113.7:15300?obfs=tls&ports=8080#JP"]
 active = "NL"
 transport = "udp"
 tun-addr = "10.9.0.2/24"
@@ -380,7 +386,7 @@ work = "JP"
 	if err := validateYamabikoDoc(d); err != nil {
 		t.Fatalf("android lanes config: %v", err)
 	}
-	pre, err := prepare(d, false)
+	pre, err := prepareForSystem(d)
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
@@ -390,12 +396,20 @@ work = "JP"
 	if !pre.activeNodeBuild.Cfg.Obfs || pre.activeNodeBuild.Cfg.ObfsPrefix != "" {
 		t.Fatalf("active node obfs = %v/%q, want on with transport default", pre.activeNodeBuild.Cfg.Obfs, pre.activeNodeBuild.Cfg.ObfsPrefix)
 	}
+	// Android writes percent-encoded port lists into the node URIs, not a
+	// global server-ports setting. The other lane must keep its own ports.
+	if got := pre.activeNodeBuild.Cfg.Ports; !slices.Equal(got, []uint16{443, 8443}) {
+		t.Fatalf("active node ports = %v", got)
+	}
+	if got := shapeNode(pre.cfg, pre.nodes[1], nil).Cfg.Ports; !slices.Equal(got, []uint16{8080}) {
+		t.Fatalf("lane ports = %v", got)
+	}
 	// A legacy link must enable obfs but must not force its old prefix on UDP.
 	if got := shapeNode(pre.cfg, pre.nodes[1], nil).Cfg; !got.Obfs || got.ObfsPrefix != "" {
 		t.Fatalf("legacy lane did not select the UDP default: %v/%q", got.Obfs, got.ObfsPrefix)
 	}
 	lanes, err := lanesFromDoc(d)
-	if err != nil || lanes["work"] != "JP" {
+	if err != nil || !slices.Equal(lanes["work"], laneExits{"JP"}) {
 		t.Fatalf("lanes = %v (%v)", lanes, err)
 	}
 }

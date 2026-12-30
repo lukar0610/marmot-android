@@ -30,7 +30,7 @@ func TunnelControlJSON(method, target, body string) string {
 
 // CheckPattern validates the exact expression syntax used at tunnel startup.
 func CheckPattern(pattern string) string {
-	if err := names.CheckRule("regex," + pattern + ",direct"); err != nil {
+	if err := names.NewRules().Check("regex,"+pattern+",direct", ""); err != nil {
 		return err.Error()
 	}
 	return ""

@@ -22,11 +22,12 @@ import (
 
 	"github.com/AFK-in-RL/tsubasa/conf"
 	"github.com/AFK-in-RL/tsubasa/netstack"
+	"github.com/AFK-in-RL/tsubasa/procmatch"
 	"github.com/AFK-in-RL/tsubasa/relay"
-	"github.com/AFK-in-RL/tsubasa/subscribe"
 	"github.com/AFK-in-RL/tsubasa/tun"
-	"github.com/AFK-in-RL/yamabiko/internal/flows"
+	"github.com/AFK-in-RL/yamabiko/internal/approute"
 	"github.com/AFK-in-RL/yamabiko/internal/names"
+	"github.com/AFK-in-RL/yamabiko/internal/subscribe"
 	"github.com/AFK-in-RL/yamabiko/internal/traffic"
 )
 
@@ -215,8 +216,6 @@ func prepareForSystem(doc *conf.Doc) (*prepared, error) {
 		return nil, errors.New("the configuration sets socks-listen: that is the proxy mode, which has no adapter")
 	case doc.Bool("gateway.enabled", false):
 		return nil, errors.New("gateway.enabled needs an adapter of yamabiko's own")
-	case doc.Bool("apps.enabled", false):
-		return nil, errors.New("rules by application ([apps]) need a system that says whose a connection is: not where the adapter is the system's")
 	}
 	pre, err := prepare(doc, false)
 	if err != nil {
@@ -229,7 +228,7 @@ func prepareForSystem(doc *conf.Doc) (*prepared, error) {
 	if _, err := parseRouteSplit(doc.Str("route.split", "")); err != nil {
 		return nil, err
 	}
-	_, err = manualNets(doc)
+	_, err = systemRules(doc)
 	return pre, err
 }
 
@@ -245,21 +244,17 @@ func overUDP(nodes []subscribe.Node) {
 	}
 }
 
-// manualNets selects explicit direct address rules, excluding lane rules.
-// Unlike the broad domestic defaults, these outrank a list's proxy entry.
-func manualNets(doc *conf.Doc) ([]string, error) {
-	var direct []string
-	lanes, _ := lanesFromDoc(doc) // validated by prepare
-	addrRules, _ := splitRules(doc.Strs("route.rules"))
-	_, addrRules, _ = splitLaneRules(addrRules, lanes)
-	for _, line := range addrRules {
-		parts := strings.SplitN(line, ",", 3)
-		if len(parts) != 3 || !strings.EqualFold(strings.TrimSpace(parts[2]), "direct") {
-			return nil, fmt.Errorf("route rule %q: where the adapter is the system's an address rule says direct or names a lane", line)
-		}
-		direct = append(direct, strings.TrimSpace(parts[1]))
+// systemRules validates the rules used to configure the adapter. Lists are
+// read later, beside the application's state directory, by the names desk.
+func systemRules(doc *conf.Doc) (*names.Rules, error) {
+	rs, err := readRules(doc, "", false)
+	switch {
+	case err != nil:
+		return nil, err
+	case rs.who.Reads["app"]:
+		return nil, errors.New("rules about programs (route.rules) need a system that says whose a connection is: not where the adapter is the system's")
 	}
-	return direct, nil
+	return rs.where, nil
 }
 
 // RunTunnel runs the adapter mode of a configuration given as text over dev,
@@ -277,8 +272,7 @@ func manualNets(doc *conf.Doc) ([]string, error) {
 // (the reason). Messages go to the standard logger.
 //
 // The configuration is the command's for the adapter mode, with these limits:
-// no socks-listen, no gateway, no rules by application ([apps], and address
-// rules that say smart or proxy); the transport is udp; control and
+// no socks-listen, no gateway, no rules about programs; the transport is udp; control and
 // metrics are not listened on (Tunnel.Control answers instead); and the
 // password comes from the text.
 func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt TunnelOptions, ready func(TunnelSettings, *Tunnel)) error {
@@ -322,7 +316,7 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 	eff := newEffect(doc)
 	at := newAddrSet(servers)
 	view := newFlowsView(tunPrefix.Addr(), tun6.Addr())
-	view.match = nobodys{}
+	view.match = &procmatch.Latest{Matcher: nobodys{}}
 
 	// The day's ledger: bytes by host and hour, tunnel or direct.
 	meter := traffic.New()
@@ -340,13 +334,16 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 	toApps := sys.toApps
 
 	// Direct connections end in a stack here and are opened again outside.
-	outside, err := netstack.New(uint32(mtu), bookedDialer{&meterDialer{dialer: outsideDialer, m: meter}, view, netstack.Source, func(string) flows.Way { return flows.Way{} }}, toApps)
+	apps := &appsRouter{run: ctx} // no program is told from another here
+	apps.view, apps.outside = view, bookedDialer{&meterDialer{dialer: outsideDialer, m: meter}, view, netstack.Source, apps.beside}
+	outside, err := netstack.New(uint32(mtu), asksFirst{apps.outside, apps, approute.Direct}, toApps)
 	if err != nil {
 		return fmt.Errorf("direct engine: %v", err)
 	}
 	go outside.Run(ctx)
 	defer outside.Close()
-	dr := &directRouter{engine: outside, system: split == splitSystem, hosts: map[netip.Addr]bool{}, chinaBook: opt.ChinaBook, meter: meter}
+	apps.direct.Store(outside)
+	dr := &directRouter{chinaBook: opt.ChinaBook, meter: meter, engine: outside, system: split == splitSystem, hosts: map[netip.Addr]bool{}}
 	ofDirect := append([]string{"route_rules", "lanes"}, ofRoutes...)
 	if err := eff.begin(dr.goBy, ofDirect...); err != nil {
 		return err
@@ -374,6 +371,7 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 	if opt.StateDir != "" {
 		eff.beside = filepath.Join(opt.StateDir, "yamabiko.toml")
 	}
+	apps.asks = openAsks(askedFile(eff.beside))
 	var inside *netstack.Originator // asks from inside the tunnel: the desk's probes, and the lists
 	deskOf := func(d *conf.Doc, rules *names.Rules) (p deskParts, err error) {
 		nc, err := parseNamesConfig(d)
@@ -385,7 +383,7 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 			nc.Domestic = systemDomestic(0, "") // an adapter of the system's: its resolvers are not this program's to read
 		}
 		return deskParts{
-			cfg: nc, rules: rules, direct: direct, refuse6: blockIPv6(d), carry6: carryIPv6(d),
+			cfg: nc, rules: rules, direct: direct, home: dr.homeNetworks(), refuse6: blockIPv6(d), carry6: carryIPv6(d),
 			skip: append(resolverAddrs(nc.Domestic, nc.Probe), dnsOrNone(d)...), server: at.has,
 			write: toApps, hosts: dr, logf: log.Printf,
 			domesticDial: (&net.Dialer{}).DialContext,
@@ -397,16 +395,16 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 				return sys.own(c), nil
 			},
 			byName: func(from netip.Addr, lane string, resolver netip.Addr) bool {
-				return from == tunPrefix.Addr() && slices.Contains(dnsOrNone(d), resolver) && streams.takesNames(lane)
+				return from == tunPrefix.Addr() && slices.Contains(dnsOrNone(d), resolver) && streams.takesNames(lane) && !apps.asksWhere()
 			},
 			ask: streams.askFor,
 		}, nil
 	}
+	rs, err := readRules(doc, eff.beside, true)
+	if err != nil {
+		return err
+	}
 	if doc.Bool("names.enabled", true) {
-		rules, err := nameRules(doc, eff.beside)
-		if err != nil {
-			return err
-		}
 		inside, err = netstack.NewOriginator(uint32(mtu), tunPrefix.Addr(), netip.Addr{}, sys.fromHere)
 		if err != nil {
 			return fmt.Errorf("names: %v", err)
@@ -414,7 +412,7 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 		go inside.Run(ctx)
 		defer inside.Close()
 		sys.toHere = inside.Inject
-		p, err := deskOf(doc, rules)
+		p, err := deskOf(doc, rs.where)
 		if err == nil {
 			desk, err = newDesk(p)
 		}
@@ -422,40 +420,36 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 			return fmt.Errorf("names: %v", err)
 		}
 		desk.SetNameObserver(meter.Learn)
-		view.desk = desk
-		dr.listed = desk.Net
-		streams.stand, streams.system = desk.Stand, outsideDialer
-		streams.elsewhere = func(a netip.Addr) bool { return desk.Outside(a) || dr.outside(a) }
-		if opt.StateDir != "" {
-			cache = openNamesCache(desk, p.cfg, p.direct, startExits(doc, exitNames), filepath.Join(opt.StateDir, "names.cache"), filepath.Join(opt.StateDir, "names.key"))
-		}
-		waitDesk = runDesk(ctx, desk, nil, cache)
-		log.Printf("yamabiko: names desk ON — %d rules, domestic %v, %s", rules.Len(), p.cfg.Domestic, p.cfg.probing())
-	}
-	defer func() { stop(); waitDesk() }()
-	eff.has(func(d *conf.Doc) error {
-		if desk == nil {
+		view.desk, apps.desk = desk, desk
+		dr.listed = desk.NetOut
+		streams.stand = desk.Stand
+		streams.elsewhere = func(k flowKey) netstack.Dialer {
+			to := k.Dst.Addr()
+			if w, _ := apps.way(k); w.To == approute.Direct || desk.Outside(to) || dr.outside(to) {
+				return outsideDialer
+			}
 			return nil
 		}
-		p, err := deskOf(d, nil)
-		if err != nil {
-			return err
+		if opt.StateDir != "" {
+			cache = openNamesCache(desk, p.cfg, p.home, startExits(doc, exitNames), filepath.Join(opt.StateDir, "names.cache"), filepath.Join(opt.StateDir, "names.key"))
 		}
-		opt, err := deskOptions(p)
-		if err != nil {
-			return err
-		}
-		cache.of(cacheFingerprint(p.cfg, p.direct))
-		desk.GoBy(opt)
-		return nil
-	}, append([]string{"route_rules", "lanes"}, ofDesk...)...)
+		waitDesk = runDesk(ctx, desk, nil, cache)
+		log.Printf("yamabiko: names desk ON — %d rules, domestic %v, %s", rs.where.Len(), p.cfg.Domestic, p.cfg.probing())
+	}
+	rs.say()
+	if err := apps.goBy(rs, false, false); err != nil {
+		return err
+	}
+	defer func() { stop(); waitDesk() }()
+	eff.has(deskGoesBy(desk, cache, deskOf), append([]string{"route_rules", "lanes"}, ofDesk...)...)
 
 	node := newMeshNode(ctx, doc, "", "", relay.Adapter{Addr: tunPrefix.Addr(), MTU: mtu, Write: toApps}, cfg)
 	var adapter given
 	node.ofSystem(opt.StateDir, func(nets []netip.Prefix) { adapter.set(func() { adapter.nets = nets }) })
 	eff.has(node.goBy, ofMesh...)
 	sys.routers = append(sys.routers, node, linkOnly{tunPrefix})
-	streamEngine, err := netstack.New(uint32(mtu), bookedDialer{streams, view, netstack.Source, streams.wayTo}, toApps)
+	streams.asked, apps.inside = apps.asksAbout, bookedDialer{streams, view, netstack.Source, streams.wayTo}
+	streamEngine, err := netstack.New(uint32(mtu), asksFirst{apps.inside, apps, approute.Proxy}, toApps)
 	if err != nil {
 		return fmt.Errorf("stream engine: %v", err)
 	}
@@ -463,12 +457,12 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 	go streamEngine.Run(ctx)
 	defer streamEngine.Close()
 
-	// The desk reads a question first; what is direct leaves next; the streams
-	// take what both leave for the tunnel.
+	// The desk reads a question first; what is direct leaves next, by its address
+	// or by who connects; the streams take what these leave for the tunnel.
 	if desk != nil {
 		sys.routers = append(sys.routers, desk)
 	}
-	streams.before = append(sys.routers, dr)
+	streams.before = append(sys.routers, dr, apps)
 	sys.routers = append(streams.before, streams)
 	gate := new(onlyAnswers)
 	if err := eff.begin(func(d *conf.Doc) error { gate.open.Store(d.Bool("let-in", false)); return nil }, "let_in"); err != nil {
@@ -478,9 +472,10 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 	if desk != nil {
 		sys.routers = append(sys.routers, desk.Packets(sys.toTunnel))
 	}
+	mux := newTunMux(sys)
+	apps.handsOn(sys.routers[len(streams.before):], sys.toTunnel, mux)
 	go sys.pump(ctx)
 
-	mux := newTunMux(sys)
 	muxEnded := make(chan error, 1)
 	go func() { muxEnded <- mux.Run(ctx) }()
 
@@ -510,22 +505,12 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 	}()
 	cache.from(live.exits)
 	streams.setOpener(live)
-	apps := new(appsRouter) // no program is told from another here
-	apps.direct.Store(outside)
 	control := newMeteredControl(live, live.names(), "", apps, desk, stop, meter, streams.DialContext)
 	node.keeper = keeps(control)
 	node.start()
 	defer node.stop()
 	live.goOutBy(node)
-	lanes, routing, _ := laneRoutingOf(doc, desk) // validated by prepare
-	if desk != nil {
-		live.moved = func(string) { desk.DropAnswers() }
-	}
-	live.setLanes(lanes, routing)
-	mux.Place(live.place)
-	for _, name := range laneNames(lanes) {
-		log.Printf("yamabiko: lane %q is set to %q", name, lanes[name])
-	}
+	live.beginBy(rs, apps, desk)
 
 	// Do not hand StateDir back to the caller while a final save or a list
 	// update can still race cleanup or the next tunnel using the same files.
@@ -541,7 +526,7 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 		if resolver := insideResolver(dnsOrNone(doc), nc.Probe); resolver.IsValid() {
 			dial := insideDial(inside, sys.own, live, resolver)
 			downloadDial = dial
-			keeper := listKeeper{cfgPath: eff.beside, now: eff.now, desk: desk,
+			keeper := listKeeper{cfgPath: eff.beside, now: eff.now, desk: desk, apps: apps,
 				client: &http.Client{Transport: &http.Transport{DialContext: dial, TLSClientConfig: listsTLS}}}
 			writers.Go(func() { keepLists(ctx, keeper) })
 		} else {
@@ -901,13 +886,13 @@ func (d *systemDevice) Close() error { return nil } // the adapter is the system
 type directRouter struct {
 	chinaBook func() []string
 	meter     *traffic.Meter
-	listed    func(netip.Addr) (*names.Rule, int) // the rule of a list's network that holds an address; nil without the desk
+	listed    func(netip.Addr) (out, has bool) // names.Desk.NetOut; nil without the desk
 	engine    interface{ Inject(pkt []byte) }
 	system    bool // the system keeps the direct networks outside the adapter: their packets do not come here
 
 	mu       sync.Mutex
 	static   *names.Set          // the direct networks
-	manual   *names.Set          // explicit direct address rules
+	home     []string            // home networks before per-rule exceptions
 	prefixes []string            // immutable snapshot shared by the adapter and the names desk
 	through  []netip.Addr        // resolvers asked through the tunnel: they stay in it, whatever list's network holds one
 	hosts    map[netip.Addr]bool // single addresses: true through the tunnel, false outside
@@ -915,17 +900,22 @@ type directRouter struct {
 
 // goBy has the direct networks be those of d.
 func (r *directRouter) goBy(d *conf.Doc) error {
-	explicit, err := manualNets(d)
+	rules, err := systemRules(d)
 	if err != nil {
 		return err
 	}
-	manual, err := names.NewSet(explicit)
-	if err != nil {
-		return err
-	}
+	// Snapshot the Android book once for routing, DNS and the ledger. Only
+	// the adapter's outside set is affected by per-rule exceptions.
 	domestic := domesticCIDRs(d, r.chinaBook)
-	direct := append(domestic, d.Strs("route.direct")...)
-	direct = append(direct, explicit...)
+	home := append(domestic, d.Strs("route.direct")...)
+	direct := home
+	if homeComesIn(d) {
+		direct = d.Strs("route.direct")
+	}
+	out, in := rules.Networks()
+	if len(out)+len(in) > 0 {
+		direct = cidrsOf(without(append(out, prefixesOf(direct)...), in))
+	}
 	set, err := names.NewSet(direct)
 	if err != nil {
 		return err
@@ -934,9 +924,9 @@ func (r *directRouter) goBy(d *conf.Doc) error {
 	// set when there are no extra prefixes; otherwise index the same book
 	// snapshot without the user's direct exceptions.
 	var isChina func(netip.Addr) bool
-	if home, _ := domesticOf(d); r.meter != nil && home == "cn" {
+	if country, _ := domesticOf(d); r.meter != nil && country == "cn" {
 		china := set
-		if len(domestic) != len(direct) {
+		if len(domestic) != len(home) || len(out)+len(in) > 0 || homeComesIn(d) {
 			china, err = names.NewSet(domestic)
 			if err != nil {
 				return err
@@ -947,7 +937,7 @@ func (r *directRouter) goBy(d *conf.Doc) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.static, r.through = set, throughResolvers(d)
-	r.manual, r.prefixes = manual, direct
+	r.home, r.prefixes = home, direct
 	if r.meter != nil {
 		r.meter.SetChina(isChina)
 	}
@@ -960,6 +950,12 @@ func (r *directRouter) networks() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.prefixes
+}
+
+func (r *directRouter) homeNetworks() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.home
 }
 
 // Set is names.HostRouter: addr goes through the tunnel, or outside it.
@@ -987,7 +983,7 @@ func (r *directRouter) outside(addr netip.Addr) bool {
 	}
 	r.mu.Lock()
 	via, single := r.hosts[addr]
-	static, through, manual := r.static, r.through, r.manual
+	static, through := r.static, r.through
 	r.mu.Unlock()
 	if single {
 		return !via
@@ -995,8 +991,8 @@ func (r *directRouter) outside(addr netip.Addr) bool {
 	if r.listed != nil && !slices.Contains(through, addr) {
 		// A list's network stands over the direct networks: those are the
 		// wide ones, a country's, and a list's the exception written into them.
-		if rule, _ := r.listed(addr); rule != nil {
-			return rule.Verdict == names.Direct || (rule.Verdict != names.Block && manual.Contains(addr))
+		if out, has := r.listed(addr); has {
+			return out
 		}
 	}
 	return static.Contains(addr)

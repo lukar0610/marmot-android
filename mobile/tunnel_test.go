@@ -26,6 +26,7 @@ type flow struct {
 }
 
 func (*flow) ChangeSettings(string) {}
+func (*flow) MemoryLeft() int64     { return 0 }
 
 func (f *flow) WritePacket(p []byte) {
 	f.mu.Lock()

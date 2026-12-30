@@ -6,7 +6,7 @@
 
 基于 [yamabiko](https://github.com/AFK-in-RL/yamabiko) 的安卓客户端。核心的完整文档：[简体中文](README.zh.md) · [English](README.upstream.md) · [日本語](README.ja.md)。Jetpack Compose 界面 + Flutter 业务层 + Kotlin `VpnService`：TUN 的每个包直接送进 gomobile 绑定的 Go 核心（`mobile.StartTunnel` / `PacketFlow`），不经过 tun2socks，也没有本地 SOCKS 中转。
 
-**服务端兼容性**：当前使用 [yamabiko 313.43](https://github.com/AFK-in-RL/yamabiko/commit/00dd9aa243f1be993000579da4210e8cdd2ab021) 和 [tsubasa 313.43 及后续更新](https://github.com/AFK-in-RL/tsubasa/commit/cd4e0bd67906ea1d8189d64017069c6f2850f776)，握手协议仍为 v2，可连接 310、312 和 313 系列服务端。如果日志显示 `the peer speaks 1 to 1, this build 2 to 2`，请把旧服务端升级到 310、312 或 313 系列，推荐两端都用 313.43，以启用首次访问的域名解析优化。
+**服务端兼容性**：当前使用 [yamabiko 313.91](https://github.com/AFK-in-RL/yamabiko/commit/c213a268f9428d187e07b0dce3037109e423d2a8) 和 [tsubasa 313.91](https://github.com/AFK-in-RL/tsubasa/commit/727c725deb15043d7da0b25521cb2513dd4d2a24)，握手协议仍为 v2，可连接 310、312 和 313 系列服务端。如果日志显示 `the peer speaks 1 to 1, this build 2 to 2`，请升级旧服务端。建议两端都使用 313.91。
 
 ## 切换界面风格
 
@@ -31,13 +31,13 @@
 
 - **隧道**：走 [tsubasa](https://github.com/AFK-in-RL/tsubasa) 协议，专治丢包链路——FEC 前向纠错（线路长时间无丢包时修复包降到约 1/100）、4 路并发、QUIC / TLS 伪装、Chrome QUIC 握手（`look=quic`，SNI 留空由核心选择）、端口跳跃（默认每 30 秒换一次端口）、MTU 可调。
 - **传输**：Android 使用 UDP 连接服务端，隧道内仍支持 TCP 应用。导入 `faketcp`、`faketcp-auto` 和旧版 `tcp`、`auto` 链接时，客户端会使用服务端的 UDP 入口，不会建立原始 TCP 连接。请确认服务端已开放对应的 UDP 端口。
-- **新版链接**：支持 `also=` 备用地址或 `via=` 中继；两者互斥。使用这些参数或多通道分流时，不启用客户端定时跳端口。`ip=` 可以是固定 IPv4 地址或 `-multi` 服务端提供的 IPv4 网段。网段模式会为本次安装选择稳定的地址；若设备间地址冲突，请手动分配不同的地址。
+- **新版链接**：`ports=` 可指定 1 至 8 个不重复的 UDP 端口，例如 `ports=443,8443`。核心只使用列出的端口，请确认服务端在这些端口可达。可搭配 `also=` 备用地址；`via=` 中继与这两项互斥。使用这些参数或多通道分流时，不启用客户端定时跳端口。`ip=` 可以是固定 IPv4 地址或 `-multi` 服务端提供的 IPv4 网段。网段模式会为本次安装选择稳定的地址；若设备间地址冲突，请手动分配不同的地址。
 - **分流**：`规则模式` / `全局模式` 一键切换。域名规则（后缀 / 域名 / 关键词 → 直连 / 隧道 / 拦截 / 通道）+ 域名试查 + 最近判定 + 实时连接。常驻规则包：10 个 Loyalsoldier 列表（广告拦截 216,499、GFW 4,493、代理常用 26,858、国内域名直连 108,294、Apple / Google / iCloud / 内网 / GreatFire / 非中国 TLD，共 35.7 万条），首次打开自动下载、每天检查更新；国内网段 4,100+ 条直连，7 天自动更新。自定义规则集可从 URL 导入 YAML / Clash / dnsmasq / 纯域名 / IPv4 CIDR，支持按条开关、24h 刷新，出口可选直连 / 隧道 / 拦截。
 - **分应用代理**：不启用 / 仅选中 / 排除选中，从系统应用列表里勾；下次连接生效。
 - **流量账本**：流量页可切 日 / 周 / 月（账本保留 30 天明细）；今日流量、流量分布、域名排行（最多 200 条，带搜索）、应用排行、直连候选（一键「设为直连」）、直连节省、时段分布。
 - **多节点 / 订阅**：节点列表（选点、复制分享链接、编辑参数、拖动排序、菜单删除）、`tsubasa://` 链接导入、订阅 URL 拉取、节点测速（经隧道下载 10 MB）。
 - **外观**：浅色 / 深色 / 跟随系统；7 套配色；三种 Compose 布局、独立玻璃开关和经典 Flutter 界面。
-- **省电**：连接空闲时 TUN 读循环用 poll() 睡眠（之前空转吃满一个核）；呼吸光斑只在屏幕上时跑（8 fps），退后台停表；退到后台停止轮询，熄屏时 VPN 服务里的循环放慢；安卓上每条上传流的发送缓冲封顶 1 MiB。
+- **省电**：连接空闲时 TUN 读循环用 poll() 睡眠（之前空转吃满一个核）；呼吸光斑只在屏幕上时跑（8 fps），退后台停表；退到后台停止轮询，熄屏时 VPN 服务里的循环放慢；核心根据可用内存为并发连接分配共享缓冲预算。
 - **吞吐**：TUN 读循环按批最多 128 包，一次 JNI 交给 Go 核心；前台 1 s 刷新，后台 15 s，仅降辅助心跳，数据面不降速。
 - **快捷设置**：轻点 Android 控制中心的 Marmot 磁贴可开关 VPN，没有配置时自动打开 App；长按磁贴可直接打开 Marmot，不改变 VPN 状态。
 - **诊断**：诊断日志、域名试查、IP 归属查询（ip-api，可关）、检查更新（GitHub Releases）。
