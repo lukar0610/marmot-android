@@ -456,6 +456,39 @@ func TestManualIPv4CIDRDirectRules(t *testing.T) {
 	}
 }
 
+func TestClashListDomainIsExact(t *testing.T) {
+	dir := t.TempDir()
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "names.txt"), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("payload:\n - 'DOMAIN,one.example,Direct'\nDOMAIN-SUFFIX,two.example\n")
+	legacy := rules(t, dir, "list,names.txt,direct")
+	if got, _ := legacy.Match("sub.one.example"); got != Direct {
+		t.Error("plain lists must keep their suffix semantics")
+	}
+	const list = "clash-list,names.txt,direct"
+	r := rules(t, dir, list)
+	for name, want := range map[string]Verdict{"ONE.example.": Direct, "sub.one.example": None, "sub.two.example": Direct} {
+		if got, _ := r.Match(name); got != want {
+			t.Errorf("Match(%q) = %v, want %v", name, got, want)
+		}
+	}
+	const manual = "domain,one.example,proxy"
+	for _, order := range [][]string{{manual, list}, {list, manual}} {
+		r := rules(t, dir, order...)
+		if got, _ := r.Match("one.example"); got != Proxy || r.Len() != 2 || r.direct != 1 {
+			t.Errorf("%v: manual override: %v, %d rules, %d direct", order, got, r.Len(), r.direct)
+		}
+	}
+	write("DOMAIN-SUFFIX,one.example\nDOMAIN-SUFFIX,two.example\n")
+	if r.Same(rules(t, dir, list)) {
+		t.Error("changing an exact entry to a suffix must invalidate cached rules")
+	}
+}
+
 func TestListFilesInTheFormsTheyComeIn(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, body string) {

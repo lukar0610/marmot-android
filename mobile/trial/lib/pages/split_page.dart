@@ -822,22 +822,9 @@ class _LanesView extends StatelessWidget {
             TextButton(
               onPressed: () {
                 final name = nameCtrl.text.trim().toLowerCase();
-                if (!RegExp(r'^[a-z0-9_-]{1,32}$').hasMatch(name)) {
-                  setLocal(() => error = '通道名只能是 1-32 位字母、数字、- 或 _');
-                  return;
-                }
-                if (const [
-                  'direct',
-                  'proxy',
-                  'block',
-                  'reject',
-                  'smart',
-                ].contains(name)) {
-                  setLocal(() => error = '这个名字是规则已有的走向，换一个');
-                  return;
-                }
-                if (s.lanes.containsKey(name)) {
-                  setLocal(() => error = '已有同名通道');
+                final problem = s.newLaneError(name);
+                if (problem != null) {
+                  setLocal(() => error = problem);
                   return;
                 }
                 Navigator.of(ctx).pop(true);

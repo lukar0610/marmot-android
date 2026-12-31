@@ -31,7 +31,7 @@ const (
 	dayLayout = "2006-01-02"
 
 	flowAskFor = 2 * time.Second // a flow without an answer is asked again no sooner
-	flowLive   = 3 * time.Minute // a flow is asked about only this long after its last byte
+	flowLive   = 3 * time.Minute // how long a flow retains its identity after its last byte
 )
 
 // count is one bucket of traffic. DirectUp and DirectDown are the part of Up
@@ -144,7 +144,8 @@ type flow struct {
 	up    uint64
 	down  uint64
 	app   string
-	done  bool      // an answer came (or the flow is older than asking for)
+	done  bool      // an answer came
+	wait  bool      // ignore old replies until Pending asks about the reused socket
 	asked time.Time // when the system was last asked
 	seen  time.Time // the last byte
 }
@@ -312,6 +313,10 @@ func (m *Meter) AddFlow(proto, local, remote, route string, up, down uint64) {
 		}
 		f = &flow{id: id, route: route}
 		m.flows[id] = f
+	} else if now.Sub(f.seen) > flowLive {
+		// Another app may now own the same socket. Android answers by
+		// tuple alone, so a reply to a previous query may still arrive.
+		*f = flow{id: id, route: route, wait: f.wait || !f.asked.IsZero()}
 	}
 	f.up += up
 	f.down += down
@@ -333,6 +338,7 @@ func (m *Meter) Pending(limit int) []FlowID {
 			continue
 		}
 		f.asked = now
+		f.wait = false
 		out = append(out, f.id)
 		if len(out) >= limit {
 			break
@@ -347,7 +353,7 @@ func (m *Meter) Resolve(proto, local, remote, app string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	f := m.flows[FlowID{Proto: proto, Local: local, Remote: remote}]
-	if f == nil || f.done {
+	if f == nil || f.done || f.wait || m.now().Sub(f.seen) > flowLive {
 		return
 	}
 	f.done = true

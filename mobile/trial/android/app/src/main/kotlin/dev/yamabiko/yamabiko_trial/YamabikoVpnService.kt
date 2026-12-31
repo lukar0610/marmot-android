@@ -174,13 +174,20 @@ class YamabikoVpnService : VpnService() {
             // the tunnel (this app is not one of them, so it stays direct);
             // in "block" (and the default) everything but this app and the
             // listed packages does.
-            if (perAppMode == "allow" && perApp.isNotEmpty()) {
+            if (perAppMode == "allow") {
+                // An empty Builder allow-list captures *all* apps. A saved
+                // selection can also disappear when packages are uninstalled.
+                var allowed = false
                 for (p in perApp) {
+                    if (p == packageName || p.isBlank()) continue
                     try {
                         b.addAllowedApplication(p)
-                    } catch (_: Throwable) {
+                        allowed = true
+                    } catch (_: PackageManager.NameNotFoundException) {
+                        // Other selected apps may still be installed.
                     }
                 }
+                require(allowed) { "请在分应用代理中至少选择一个已安装的应用" }
             } else {
                 b.addDisallowedApplication(packageName)
                 if (perAppMode == "block") {

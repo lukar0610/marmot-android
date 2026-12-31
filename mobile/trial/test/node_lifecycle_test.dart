@@ -9,6 +9,7 @@ import 'package:yamabiko_trial/app_state.dart';
 import 'package:yamabiko_trial/config.dart';
 import 'package:yamabiko_trial/models.dart';
 import 'package:yamabiko_trial/node_details.dart';
+import 'package:yamabiko_trial/rule_details.dart';
 import 'package:yamabiko_trial/subscription.dart';
 
 void main() {
@@ -89,6 +90,7 @@ void main() {
       state.split = SplitMode.rule;
       state.nameRules = [];
       state.lanes = {};
+      state.batterySaver = false;
       state.perAppMode = 'off';
       state.perApp = [];
       state.themeMode = 'auto';
@@ -362,6 +364,96 @@ void main() {
       },
     );
 
+    test('only custom lists opt in to exact DOMAIN matching on load', () async {
+      final dir = await Directory.systemTemp.createTemp('custom-list-');
+      addTearDown(() => dir.delete(recursive: true));
+      final pack = File('${dir.path}/lists/apple.txt');
+      await pack.create(recursive: true);
+      await pack.writeAsString('DOMAIN,legacy.example\n');
+      final file = File('${dir.path}/names.list');
+      await file.writeAsString('DOMAIN,one.example\n');
+      const url = 'https://example.test/names';
+      final now = DateTime.now().millisecondsSinceEpoch;
+      SharedPreferences.setMockInitialValues({
+        'nodes': jsonEncode([a]),
+        'nameRules': jsonEncode([NameRule('list', file.path, 'direct')]),
+        'customRuleSets': jsonEncode([
+          {'url': url, 'verdict': 'direct'},
+        ]),
+        'customRuleSetRefresh': now,
+        'customRuleSetFiles': jsonEncode([
+          {'url': url, 'path': file.path, 'verdict': 'direct', 'count': 1},
+          // An orphaned cache record must not override the active set.
+          {
+            'url': '$url-old',
+            'path': file.path,
+            'verdict': 'block',
+            'count': 1,
+          },
+        ]),
+        'tileAuthorized': true,
+        'ruleCheckedAt': now,
+        'rulesPackCheckedAt': now,
+        'updateCheckedAt': now,
+      });
+      messenger.setMockMethodCallHandler(
+        channel,
+        (call) async => call.method == 'filesDir' ? dir.path : null,
+      );
+      await state.load();
+      final entry = 'clash-list,${file.path},direct';
+      expect(state.nameRules.map((r) => r.line), [
+        'list,${pack.path},direct',
+        entry,
+      ]);
+      expect(state.customSets.configLines(), [entry]);
+      expect(NameRule.parse(entry)?.isList, isTrue);
+      expect(NameRule.fromJson(state.nameRules.last.toJson())?.isList, isTrue);
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        jsonDecode(prefs.getString('tileConfig')!)['toml'],
+        contains(entry),
+      );
+    });
+
+    test('a reserved lane name never enters a new VPN config', () async {
+      await state.addNode(a);
+      final bridge = RuleDetailsBridge();
+      final error = await bridge.handle(state, 'rule.lane', [
+        ' Ask ',
+        'A',
+        false,
+      ]);
+      expect(error, contains('保留'));
+      expect(state.lanes, isEmpty);
+    });
+
+    test('legacy ask lane migrates with its rules and tile', () async {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      SharedPreferences.setMockInitialValues({
+        'nodes': jsonEncode([a, b]),
+        'lanes': jsonEncode({'ask': 'B', 'ask-2': 'A'}),
+        'nameRules': jsonEncode([NameRule('domain', 'test.example', 'ask')]),
+        'tileAuthorized': true,
+        'ruleCheckedAt': now,
+        'rulesPackCheckedAt': now,
+        'updateCheckedAt': now,
+      });
+      messenger.setMockMethodCallHandler(channel, (_) async => null);
+      await state.load();
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      expect(state.lanes, {'ask-3': 'B', 'ask-2': 'A'});
+      expect(jsonDecode(prefs.getString('lanes')!), state.lanes);
+      expect(
+        jsonDecode(prefs.getString('nameRules')!).single['verdict'],
+        'ask-3',
+      );
+      final config = jsonDecode(prefs.getString('tileConfig')!)['toml'];
+      expect(config, contains('domain,test.example,ask-3'));
+      expect(config, contains('ask-3 = "B"'));
+    });
+
     test('lanes follow edits and cannot leave a dangling rule', () async {
       await state.addNode(a);
       await state.addNode(b);
@@ -390,6 +482,64 @@ void main() {
 
     String success(Map<String, Object?> body) =>
         jsonEncode({'status': 200, 'body': jsonEncode(body)});
+
+    test('an empty allow-list never starts a catch-all VPN or tile', () async {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('tileAuthorized', true);
+      await state.addNode(a);
+      expect(prefs.containsKey('tileConfig'), isTrue);
+      var starts = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'startVpn') {
+          starts++;
+          return true;
+        }
+        return null;
+      });
+      state.setPerAppMode('allow');
+      state.setPerApp(['one.app']);
+      state.setPerApp([]);
+      await Future<void>.delayed(Duration.zero);
+      await state.start();
+      expect(starts, 0);
+      expect(state.conn, ConnState.error);
+      expect(state.lastError, contains('至少选择一个应用'));
+      expect(prefs.containsKey('tileConfig'), isFalse);
+      state.setPerAppMode('block');
+      await Future<void>.delayed(Duration.zero);
+      expect(prefs.containsKey('tileConfig'), isTrue);
+      await state.start();
+      expect(starts, 1);
+    });
+
+    test('routing edits during VPN consent apply once after startup', () async {
+      final configs = <String>[];
+      final consent = Completer<bool>();
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'startVpn') {
+          configs.add(call.arguments['config'] as String);
+          return configs.length == 1 ? consent.future : true;
+        }
+        if (call.method == 'vpnActive' || call.method == 'tunnelRunning') {
+          return true;
+        }
+        return null;
+      });
+      await state.addNode(a);
+      final opening = state.start();
+      await Future<void>.delayed(Duration.zero);
+      expect(configs.single, contains('china-direct = true'));
+      state.setSplit(SplitMode.global);
+      state.setBatterySaver(true);
+      await Future<void>.delayed(Duration.zero);
+      expect(configs, hasLength(1));
+      consent.complete(true);
+      await opening;
+      expect(configs, hasLength(2));
+      expect(configs.last, contains('china-direct = false'));
+      expect(configs.last, contains('lookup = false'));
+      expect(state.isConnected, isTrue);
+    });
 
     test(
       'late start waits for foreground, then publishes one full sample',

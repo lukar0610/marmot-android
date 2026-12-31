@@ -134,7 +134,8 @@ private fun PerAppProxy(p: Panel, send: Send) {
                     val hint =
                         when {
                             mode == "off" -> "不启用时全部应用走隧道（应用自身除外）。"
-                            selected.isEmpty() -> "勾选要${if (mode == "allow") "走隧道" else "绕开隧道"}的应用。"
+                            selected.isEmpty() && mode == "allow" -> "连接前请至少选择一个应用。"
+                            selected.isEmpty() -> "勾选要绕开隧道的应用。"
                             mode == "allow" -> "只让 ${selected.size} 个应用走隧道，其余直连。"
                             else -> "${selected.size} 个应用不走隧道，其余全部走隧道。"
                         }

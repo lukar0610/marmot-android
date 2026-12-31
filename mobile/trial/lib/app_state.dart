@@ -309,6 +309,7 @@ class AppState extends ChangeNotifier {
 
   bool get isConnected => conn == ConnState.connected;
   bool get isBusy => conn == ConnState.starting;
+  bool get needsAppSelection => perAppMode == 'allow' && perApp.isEmpty;
 
   /// How long the current connection has been up.
   Duration get uptime => connectedAt == null
@@ -391,6 +392,21 @@ class AppState extends ChangeNotifier {
     } catch (_) {
       lanes = {};
     }
+    // 313.91 reserves 'ask', which earlier versions allowed as a lane.
+    // Move its rules with it, without taking over an existing lane.
+    final askTarget = lanes.remove('ask');
+    if (askTarget != null) {
+      var suffix = 2;
+      while (lanes.containsKey('ask-$suffix')) {
+        suffix++;
+      }
+      final replacement = 'ask-$suffix';
+      lanes[replacement] = askTarget;
+      for (final rule in nameRules) {
+        if (rule.verdict == 'ask') rule.verdict = replacement;
+      }
+      await _persist(_Pref.nameRules, _Pref.lanes);
+    }
     subUrl = sp.getString('subUrl') ?? '';
     migrateSubscriptionNames(nodes, sp.getStringList('subNodes') ?? const []);
     subUpdated = sp.getString('subUpdated') ?? '';
@@ -459,7 +475,9 @@ class AppState extends ChangeNotifier {
   // routing in ONE preference, never a mixture of two different revisions.
   Future<void> _syncTile(SharedPreferences sp) async {
     final node = activeNode;
-    if (node == null || sp.getBool('tileAuthorized') != true) {
+    if (node == null ||
+        needsAppSelection ||
+        sp.getBool('tileAuthorized') != true) {
       if (sp.containsKey('tileConfig')) await sp.remove('tileConfig');
       return;
     }
@@ -555,14 +573,11 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<void> start() async {
-    final node = activeNode;
-    if (node == null) return;
-    if (conn == ConnState.starting || conn == ConnState.connected) return;
-    conn = ConnState.starting;
-    lastError = '';
-    errorLogs = '';
-    notifyListeners();
+  // Android may be showing the consent dialog. Never issue a concurrent
+  // startVpn: the plugin has just one pending permission result.
+  bool _restartRequested = false;
+
+  Future<bool> _openVpn(NodeConfig node) async {
     // 端口跳跃: with a range the exit port is drawn at random from it, and a
     // timed-out attempt is tried once more with a fresh port — the path may
     // drop just the port that was tried.
@@ -573,38 +588,58 @@ class AppState extends ChangeNotifier {
             batterySaver
         ? 1
         : 2;
-    try {
-      var up = false;
-      for (var i = 0; i < tries; i++) {
-        final toml = _config(node);
-        // A failed attempt may have left the system VPN up: the service
-        // raises the tunnel itself, so the old adapter must be down first.
-        try {
-          await YamabikoCore.stopVpn();
-        } catch (_) {}
-        try {
-          up = await YamabikoCore.startVpn(
-            toml,
-            perAppMode: perAppMode == 'off' ? '' : perAppMode,
-            perApp: perApp,
-          );
-          break;
-        } catch (e) {
-          final msg = _cleanError(e.toString());
-          final timedOut = msg.contains('did not come up');
-          if (!timedOut || i == tries - 1) rethrow;
-        }
+    for (var i = 0; ; i++) {
+      // A failed attempt may have left the system VPN up. The old adapter
+      // must be down before starting another one.
+      try {
+        await YamabikoCore.stopVpn();
+      } catch (_) {}
+      if (needsAppSelection) {
+        throw Exception('请在「分应用代理」中至少选择一个应用，或关闭「仅选中」');
       }
+      try {
+        return await YamabikoCore.startVpn(
+          _config(node),
+          perAppMode: perAppMode == 'off' ? '' : perAppMode,
+          perApp: perApp,
+        );
+      } catch (e) {
+        final msg = _cleanError(e.toString());
+        if (!msg.contains('did not come up') || i + 1 >= tries) rethrow;
+      }
+    }
+  }
+
+  Future<void> start() async {
+    if (activeNode == null || isBusy || isConnected) return;
+    conn = ConnState.starting;
+    lastError = '';
+    errorLogs = '';
+    notifyListeners();
+    try {
+      bool up;
+      do {
+        _restartRequested = false;
+        final node = activeNode;
+        if (node == null) {
+          await stop();
+          return;
+        }
+        up = await _openVpn(node);
+        if (!up) break; // Don't prompt again after a denial.
+        final sp = await SharedPreferences.getInstance();
+        await sp.setBool('tileAuthorized', true);
+        await _syncTile(sp);
+        // Coalesce edits made during this start. Only publish the final
+        // session and start its timers once it has the current settings.
+      } while (_restartRequested);
       if (up) {
         _vpnExpected = true;
         conn = ConnState.connected;
         connectedAt = DateTime.now();
-        final sp = await SharedPreferences.getInstance();
-        await sp.setBool('tileAuthorized', true);
-        await _syncTile(sp);
         _resetMetrics();
         _startPolling();
-        _startHop(node);
+        _startHop(activeNode!);
       } else {
         _vpnExpected = false;
         conn = ConnState.error;
@@ -669,7 +704,10 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> restart() async {
-    if (conn == ConnState.connected || conn == ConnState.starting) {
+    if (isBusy) {
+      _restartRequested = true;
+    } else if (isConnected) {
+      conn = ConnState.starting; // coalesce edits during teardown, too
       await stop();
       await start();
     }
@@ -701,8 +739,7 @@ class AppState extends ChangeNotifier {
     }
     await _persist(_Pref.nodes, renamed ? _Pref.lanes : null);
     notifyListeners();
-    if (isConnected &&
-        (index == activeIndex || (usedByLane && split == SplitMode.rule))) {
+    if (index == activeIndex || (usedByLane && split == SplitMode.rule)) {
       await restart();
     }
   }
@@ -763,7 +800,7 @@ class AppState extends ChangeNotifier {
     split = mode;
     unawaited(_persist(_Pref.split));
     notifyListeners();
-    if (conn == ConnState.connected) restart();
+    unawaited(restart());
   }
 
   // ------------------------------------------------------------- app update
@@ -909,6 +946,7 @@ class AppState extends ChangeNotifier {
   void setPerAppMode(String v) {
     if (perAppMode == v) return;
     perAppMode = v;
+    if (isBusy) _restartRequested = true;
     unawaited(_persist(_Pref.perAppMode));
     notifyListeners();
   }
@@ -916,6 +954,7 @@ class AppState extends ChangeNotifier {
   void setPerApp(List<String> packages) {
     if (listEquals(perApp, packages)) return;
     perApp = List<String>.from(packages);
+    if (isBusy) _restartRequested = true;
     unawaited(_persist(_Pref.perApp));
     notifyListeners();
   }
@@ -923,6 +962,7 @@ class AppState extends ChangeNotifier {
   void setIpLookup(bool v) {
     if (ipLookup == v) return;
     ipLookup = v;
+    if (isBusy) _restartRequested = true;
     unawaited(_persist(_Pref.ipLookup));
     notifyListeners();
   }
@@ -935,7 +975,7 @@ class AppState extends ChangeNotifier {
     batterySaver = v;
     unawaited(_persist(_Pref.batterySaver));
     notifyListeners();
-    if (conn == ConnState.connected) restart();
+    unawaited(restart());
   }
 
   // ------------------------------------------------------------- 分流: names
@@ -991,7 +1031,7 @@ class AppState extends ChangeNotifier {
     nameRules = rules;
     await _persist(_Pref.nameRules);
     notifyListeners();
-    if (split == SplitMode.rule && isConnected) await restart();
+    if (split == SplitMode.rule) await restart();
   }
 
   // ---- 规则包（10 个域名列表，自动下载，每天检查更新） ----
@@ -1066,7 +1106,7 @@ class AppState extends ChangeNotifier {
     return out.takeBytes();
   }
 
-  /// Makes the list rules match the pack: one `list,<path>,<verdict>` per
+  /// Makes the list rules match the pack: one file rule per
   /// list on disk, in [kRuleLists] order (later wins), keeping the
   /// hand-written rules as they are. Writes nothing when already right.
   Future<void> _syncPackRules({bool contentsChanged = false}) async {
@@ -1084,7 +1124,7 @@ class AppState extends ChangeNotifier {
     final custom = <NameRule>[
       for (final f in customSets.files)
         if (File(f.path).existsSync())
-          NameRule(NameRule.listKind, f.path, f.verdict),
+          NameRule(NameRule.clashListKind, f.path, f.verdict),
     ];
     final next = [...manual, ...want, ...custom];
     var same = next.length == nameRules.length;
@@ -1099,7 +1139,7 @@ class AppState extends ChangeNotifier {
     }
     if (!same) {
       await setNameRules(next);
-    } else if (contentsChanged && split == SplitMode.rule && isConnected) {
+    } else if (contentsChanged && split == SplitMode.rule) {
       // The core reads local lists at startup, even when the paths stay put.
       await restart();
     }
@@ -1135,12 +1175,24 @@ class AppState extends ChangeNotifier {
 
   // ------------------------------------------------------------ 分流: lanes
 
+  // Both editors pass a trimmed, lower-case name. Match names.LaneName:
+  // accepting a reserved verdict here makes the whole tunnel fail to start.
+  String? newLaneError(String name) {
+    if (!RegExp(r'^[a-z0-9_-]{1,32}$').hasMatch(name)) {
+      return '通道名限 1–32 位字母、数字、- 或 _';
+    }
+    if (const {...NameRule.verdicts, 'reject', 'smart', 'ask'}.contains(name)) {
+      return '这个名字是规则的保留字，请换一个';
+    }
+    return lanes.containsKey(name) ? '已有同名通道' : null;
+  }
+
   /// Adds or replaces a lane; a running tunnel picks it up on a restart.
   Future<void> setLane(String lane, String node) async {
     lanes = {...lanes, lane: node};
     await _persist(_Pref.lanes);
     notifyListeners();
-    if (split == SplitMode.rule && isConnected) await restart();
+    if (split == SplitMode.rule) await restart();
   }
 
   Future<String?> removeLane(String lane) async {
@@ -1151,7 +1203,7 @@ class AppState extends ChangeNotifier {
     lanes = {...lanes}..remove(lane);
     await _persist(_Pref.lanes);
     notifyListeners();
-    if (split == SplitMode.rule && isConnected) await restart();
+    if (split == SplitMode.rule) await restart();
     return null;
   }
 
@@ -1240,7 +1292,7 @@ class AppState extends ChangeNotifier {
         '${now.year}-${two(now.month)}-${two(now.day)} ${two(now.hour)}:${two(now.minute)}';
     await _persist(_Pref.nodes, _Pref.subscription);
     notifyListeners();
-    if (conn == ConnState.connected) restart();
+    unawaited(restart());
     return '';
   }
 

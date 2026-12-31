@@ -44,7 +44,8 @@ class TileActionActivity : Activity() {
         if (
             config.isBlank() ||
                 !sp.getBoolean("flutter.tileAuthorized", false) ||
-                mode !in setOf("", "allow", "block")
+                mode !in setOf("", "allow", "block") ||
+                (mode == "allow" && apps.isEmpty())
         ) {
             openApp()
             return

@@ -373,6 +373,7 @@ class _PaletteDot extends StatelessWidget {
 }
 
 String _perAppLine(AppState s) {
+  if (s.needsAppSelection) return '仅选中 · 请至少选择一个应用';
   if (s.perAppMode == 'off' || s.perApp.isEmpty) return '关闭 · 全部应用走隧道';
   return s.perAppMode == 'allow'
       ? '仅选中的 ${s.perApp.length} 个应用走隧道'

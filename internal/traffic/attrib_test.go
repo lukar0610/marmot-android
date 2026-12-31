@@ -78,6 +78,56 @@ func TestMeterFlowsListLiveOnes(t *testing.T) {
 	}
 }
 
+func TestMeterReusedFlowStartsFresh(t *testing.T) {
+	now := at(21)
+	m := New()
+	m.SetNow(func() time.Time { return now })
+	const local, remote = "10.9.0.2:40000", "1.1.1.1:443"
+	m.AddFlow("tcp", local, remote, RouteProxy, 10, 20)
+	m.Resolve("tcp", local, remote, "Old")
+
+	now = now.Add(flowLive + time.Second)
+	m.AddFlow("tcp", local, remote, RouteDirect, 3, 4)
+	if got := m.Flows(); len(got) != 1 || got[0].App != "" || got[0].Route != RouteDirect || got[0].Up != 3 || got[0].Down != 4 {
+		t.Errorf("reused flow = %+v", got)
+	}
+	if got := m.Pending(1); len(got) != 1 {
+		t.Errorf("pending after reuse = %+v", got)
+	}
+	m.Resolve("tcp", local, remote, "New")
+	old := App{App: "Old", Up: 10, Down: 20}
+	fresh := App{App: "New", Up: 3, Down: 4, DirectUp: 3, DirectDown: 4}
+	if got := m.Snapshot().Apps; len(got) != 2 || got[0] != old || got[1] != fresh {
+		t.Fatalf("apps after reuse = %+v", got)
+	}
+}
+
+func TestMeterLateOwnerOnExpiredFlow(t *testing.T) {
+	now := at(21)
+	m := New()
+	m.SetNow(func() time.Time { return now })
+	const local, remote = "10.9.0.2:5555", "1.1.1.1:443"
+	m.AddFlow("udp", local, remote, RouteProxy, 10, 20)
+	now = now.Add(flowLive)
+	if got := m.Pending(1); len(got) != 1 {
+		t.Fatalf("pending at idle limit = %+v", got)
+	}
+	now = now.Add(time.Nanosecond)
+	m.Resolve("udp", local, remote, "Late")
+	if got := m.Snapshot().Apps; len(got) != 0 {
+		t.Errorf("expired flow credited to %+v", got)
+	}
+	m.AddFlow("udp", local, remote, RouteProxy, 1, 2)
+	m.Resolve("udp", local, remote, "Late") // no query yet for the new flow
+	if got := m.Pending(1); len(got) != 1 {
+		t.Fatalf("new owner query suppressed: %+v", got)
+	}
+	m.Resolve("udp", local, remote, "New")
+	if got := m.Snapshot().Apps; len(got) != 1 || got[0] != (App{App: "New", Up: 1, Down: 2}) {
+		t.Fatalf("apps after late reply = %+v", got)
+	}
+}
+
 func TestMeterResolveUnknownStopsAsking(t *testing.T) {
 	m := New()
 	m.SetNow(func() time.Time { return at(21) })

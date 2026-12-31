@@ -119,8 +119,10 @@ class _PerAppPageState extends State<PerAppPage> {
                 child: Text(
                   !on
                       ? '不启用时全部应用走隧道（应用自身除外）。'
+                      : s.needsAppSelection
+                      ? '连接前请至少选择一个应用。'
                       : s.perApp.isEmpty
-                      ? '勾选要${s.perAppMode == 'allow' ? '走隧道' : '绕开隧道'}的应用。'
+                      ? '勾选要绕开隧道的应用。'
                       : s.perAppMode == 'allow'
                       ? '只让 ${s.perApp.length} 个应用走隧道，其余直连。'
                       : '${s.perApp.length} 个应用不走隧道，其余全部走隧道。',

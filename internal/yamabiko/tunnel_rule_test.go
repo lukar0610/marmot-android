@@ -301,3 +301,29 @@ func TestPhoneRoutesFollowCurrentRulesAndIPBook(t *testing.T) {
 		}
 	}
 }
+
+func TestDirectRulesKeepTunnelResolversInside(t *testing.T) {
+	d := mustDoc(t, `[route]
+china-direct = false
+direct = ["8.8.8.0/24"]
+rules = ["cidr,1.1.1.0/24,direct"]
+`)
+	r := &directRouter{hosts: map[netip.Addr]bool{}}
+	if err := r.goBy(d); err != nil {
+		t.Fatal(err)
+	}
+	outside, err := names.NewSet(r.networks())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for host, direct := range map[string]bool{"1.1.1.1": false, "1.1.1.2": true, "8.8.8.8": false, "8.8.8.9": true} {
+		a := netip.MustParseAddr(host)
+		if r.outside(a) != direct || outside.Contains(a) != direct {
+			t.Errorf("%s: router direct=%v, adapter direct=%v, want %v", host, r.outside(a), outside.Contains(a), direct)
+		}
+	}
+	resolver := netip.MustParseAddr("1.1.1.1")
+	if err := r.Set(resolver, false); err != nil || r.outside(resolver) {
+		t.Errorf("single-host rule sent the tunnel resolver outside: %v", err)
+	}
+}

@@ -4,7 +4,7 @@
 // (domain / ipcidr) and a target (direct / proxy / block).  Both yamabiko
 // cores already understand the resulting rules:
 //
-//   * trial (Go): `list,<file>,<verdict>` in [route].rules, and its list
+//   * trial (Go): `clash-list,<file>,<verdict>` in [route].rules, and its list
 //     parser accepts Clash-style / YAML payload / plain domain lines.
 //   * yamabiko-rs: `kind|value|verdict` lines (and `@<path>` to include a
 //     file) consumed by crates/tsubasa-core/src/rules.rs.
@@ -87,6 +87,7 @@ class CustomRuleSet {
     'behavior': behavior,
     'verdict': verdict,
     'enabled': enabled,
+    'disabled': disabled.toList(),
   };
 
   CustomRuleSet copyWith({
@@ -207,11 +208,11 @@ class CustomRuleSetStore {
 
   int get totalRules => files.fold(0, (a, f) => a + f.count);
 
-  /// `list,<file>,<verdict>` lines for the Go core's [route].rules.
+  /// `clash-list,<file>,<verdict>` lines for the Go core's [route].rules.
   List<String> configLines() => [
     for (final f in files)
       if (f.path.isNotEmpty && File(f.path).existsSync())
-        'list,${f.path},${f.verdict}',
+        'clash-list,${f.path},${f.verdict}',
   ];
 
   /// `@<path>` lines for the Rust core's rules text.
@@ -230,21 +231,43 @@ class CustomRuleSetStore {
     } catch (_) {
       sets = [];
     }
+    final ts = sp.getInt('customRuleSetRefresh');
+    lastRefresh = ts == null ? null : DateTime.fromMillisecondsSinceEpoch(ts);
+    files = [];
     try {
-      files = (jsonDecode(sp.getString('customRuleSetFiles') ?? '[]') as List)
-          .map(CustomRuleSetFile.fromJson)
-          .where((f) => f.path.isNotEmpty && File(f.path).existsSync())
-          .toList();
+      final cached =
+          jsonDecode(sp.getString('customRuleSetFiles') ?? '[]') as List;
+      for (final f in _inSetOrder(cached.map(CustomRuleSetFile.fromJson))) {
+        if (await _usableFile(File(f.path))) {
+          files.add(f);
+        } else {
+          lastRefresh = null; // retry even if another cached list is usable
+        }
+      }
     } catch (_) {
       files = [];
+      lastRefresh = null;
     }
     defaultVerdict =
         CustomRuleSet.verdicts.contains(sp.getString('customRuleSetDefault'))
         ? sp.getString('customRuleSetDefault')!
         : 'proxy';
-    final ts = sp.getInt('customRuleSetRefresh');
-    if (ts != null) lastRefresh = DateTime.fromMillisecondsSinceEpoch(ts);
     notify?.call();
+  }
+
+  // Older converters could write a single bad name that prevents Go starting.
+  Future<bool> _usableFile(File file) async {
+    try {
+      if (!file.existsSync() || file.lengthSync() == 0) return false;
+      if (format != RuleFormat.clash) return true;
+      return await file
+          .openRead()
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())
+          .every(isValidClashRule);
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<void> _save() async {
@@ -263,6 +286,8 @@ class CustomRuleSetStore {
         'customRuleSetRefresh',
         lastRefresh!.millisecondsSinceEpoch,
       );
+    } else if (sp.containsKey('customRuleSetRefresh')) {
+      await sp.remove('customRuleSetRefresh');
     }
     notify?.call();
   }
@@ -317,91 +342,143 @@ class CustomRuleSetStore {
     return out;
   }
 
-  /// Turn one entry of a set on/off and rebuild its file from the cached
-  /// download.  A turned-off entry is simply left out, so the name falls to
-  /// the other rules or the default path (tunnel).
-  Future<void> setEntryEnabled(int index, String key, bool enabled) async {
+  /// Both editors must also offer a way to turn entries back on, even when
+  /// there is no installed file because the user switched off the last row.
+  Iterable<RuleEntry> editableEntriesOf(int index) sync* {
     if (index < 0 || index >= sets.length) return;
-    final set = sets[index];
-    if (!set.enabled) return;
-    final next = {...set.disabled};
-    if (enabled) {
-      next.remove(key);
-    } else {
-      next.add(key);
-    }
-    sets = [...sets];
-    sets[index] = set.copyWith(disabled: next);
-    final dir = await filesDir();
-    if (dir.isEmpty) return;
-    final folder = '$dir/custom_rule_sets';
-    final ext = format == RuleFormat.wire ? 'txt' : 'list';
-    final base = '$folder/${_hash(set.url)}';
-    final rawFile = File('$base.raw');
-    if (!rawFile.existsSync()) return;
-    String rawBody;
-    try {
-      rawBody = rawFile.readAsStringSync();
-    } catch (_) {
-      return;
-    }
-    final lines = convert(rawBody, sets[index], format);
-    final out = File('$base.$ext');
-    final nextFiles = [...files];
-    final fi = nextFiles.indexWhere((f) => f.url == set.url);
-    if (lines.isEmpty) {
-      // Every entry switched off: drop the file and the rule set from the
-      // config rather than hand the core an empty list (both cores reject one).
-      if (out.existsSync()) out.deleteSync();
-      if (fi >= 0) nextFiles.removeAt(fi);
-    } else {
-      out.writeAsStringSync('${lines.join('\n')}\n', flush: true);
-      final entry = CustomRuleSetFile(
-        url: set.url,
-        path: '$base.$ext',
-        verdict: set.verdict,
-        behavior: set.behavior,
-        count: lines.length,
+    yield* entriesOf(index);
+    for (final key in sets[index].disabled) {
+      final sep = key.indexOf('|');
+      if (sep <= 0 || sep == key.length - 1) continue;
+      yield RuleEntry(
+        kind: key.substring(0, sep),
+        value: key.substring(sep + 1),
+        key: key,
       );
-      if (fi >= 0) {
-        nextFiles[fi] = entry;
-      } else {
-        nextFiles.add(entry);
+    }
+  }
+
+  // Later lists win. Restoring a previously empty list must not promote it
+  // above a higher-priority list or restore a removed/disabled set.
+  List<CustomRuleSetFile> _inSetOrder(Iterable<CustomRuleSetFile> candidates) {
+    final byUrl = {for (final f in candidates) f.url: f};
+    return [
+      for (final set in sets)
+        if (set.enabled && byUrl.containsKey(set.url)) byUrl[set.url]!,
+    ];
+  }
+
+  static void _replace(File target, String body) {
+    final tmp = File('${target.path}.tmp');
+    try {
+      tmp.writeAsStringSync(body, flush: true);
+      tmp.renameSync(target.path);
+    } finally {
+      if (tmp.existsSync()) tmp.deleteSync();
+    }
+  }
+
+  // Keep the old descriptor when nothing changed. onChanged restarts an
+  // active VPN, so even a successful refresh should not call it needlessly.
+  CustomRuleSetFile? _install(
+    String base,
+    CustomRuleSet set,
+    List<String> lines,
+    CustomRuleSetFile? old,
+  ) {
+    final out = File('$base.${format == RuleFormat.wire ? 'txt' : 'list'}');
+    if (lines.isEmpty) {
+      if (out.existsSync()) out.deleteSync();
+      return null;
+    }
+    final contents = '${lines.join('\n')}\n';
+    if (old != null &&
+        old.path == out.path &&
+        old.count == lines.length &&
+        old.verdict == set.verdict &&
+        old.behavior == set.behavior &&
+        out.existsSync()) {
+      try {
+        if (out.readAsStringSync() == contents) return old;
+      } on FormatException {
+        // Repair a corrupt installed file from the validated download.
       }
     }
-    files = nextFiles;
+    _replace(out, contents);
+    return CustomRuleSetFile(
+      url: set.url,
+      path: out.path,
+      verdict: set.verdict,
+      behavior: set.behavior,
+      count: lines.length,
+    );
+  }
+
+  /// Publish an edit only after the local source was read and the new list
+  /// was installed. A failed edit must leave the switch and the core in sync.
+  Future<String?> setEntryEnabled(int index, String key, bool enabled) async {
+    if (busy) return '正在更新中';
+    if (index < 0 || index >= sets.length) return '规则集已变更';
+    final set = sets[index];
+    if (!set.enabled) return '请先启用规则集';
+    final next = {...set.disabled};
+    if (!(enabled ? next.remove(key) : next.add(key))) return null;
+    final updated = set.copyWith(disabled: next);
+    final dir = await filesDir();
+    if (busy || index >= sets.length || sets[index] != set) return '规则集已变更，请重试';
+    const missing = '本地规则缓存不可用，请重新下载';
+    if (dir.isEmpty) return missing;
+    final base = '$dir/custom_rule_sets/${_hash(set.url)}';
+    final byUrl = {for (final f in files) f.url: f};
+    try {
+      final body = File('$base.raw').readAsStringSync();
+      final lines = convert(body, updated, format, checkDownload: true);
+      final entry = _install(base, updated, lines, byUrl.remove(set.url));
+      if (entry != null) byUrl[set.url] = entry;
+    } on FileSystemException {
+      return missing;
+    } on FormatException {
+      return missing;
+    }
+    sets = [...sets]..[index] = updated;
+    final previous = files;
+    files = _inSetOrder(byUrl.values);
     await _save();
-    await onChanged?.call();
+    if (!listEquals(previous, files)) await onChanged?.call();
+    return null;
   }
 
   Future<void> add(CustomRuleSet set) async {
     sets = [...sets, set];
+    if (set.enabled) lastRefresh = null; // the previous batch didn't cover it
     await _save();
-    await refreshAll();
+    if (set.enabled) await refreshAll();
+  }
+
+  Future<void> _detach(String url) async {
+    final previousCount = files.length;
+    files = [...files]..removeWhere((f) => f.url == url);
+    final changed = files.length != previousCount;
+    await _save();
+    if (changed) await onChanged?.call();
   }
 
   Future<void> remove(int index) async {
     if (index < 0 || index >= sets.length) return;
     final url = sets[index].url;
     sets = [...sets]..removeAt(index);
-    files = [...files]..removeWhere((f) => f.url == url);
-    await _save();
-    await onChanged?.call();
+    await _detach(url);
   }
 
   Future<void> setEnabled(int index, bool value) async {
     if (index < 0 || index >= sets.length) return;
-    sets = [...sets];
-    sets[index] = sets[index].copyWith(enabled: value);
-    if (!value) {
-      files = [...files]..removeWhere((f) => f.url == sets[index].url);
-    }
+    final set = sets[index];
+    if (set.enabled == value) return;
+    sets = [...sets]..[index] = set.copyWith(enabled: value);
+    if (!value) return _detach(set.url);
+    lastRefresh = null; // retry on startup if re-installation fails
     await _save();
-    if (value && !files.any((f) => f.url == sets[index].url)) {
-      await refreshAll(); // first enable: there is no local copy yet
-    } else {
-      await onChanged?.call();
-    }
+    await refreshAll();
   }
 
   Future<void> setDefaultVerdict(String value) async {
@@ -412,12 +489,18 @@ class CustomRuleSetStore {
 
   /// Refresh once a day, silently.  Call from AppState.load().
   Future<void> autoRefresh() async {
-    if (sets.isEmpty) return;
-    final now = DateTime.now();
+    final active = sets.where((s) => s.enabled);
+    if (active.isEmpty) return;
     if (lastRefresh != null &&
-        now.difference(lastRefresh!).inHours < 24 &&
-        files.isNotEmpty) {
-      return;
+        DateTime.now().difference(lastRefresh!).inHours < 24) {
+      // A set with every entry switched off intentionally has no file.
+      // An unrelated successful download must not hide a missing list.
+      final installed = files.map((f) => f.url).toSet();
+      if (active.every(
+        (s) => installed.contains(s.url) || s.disabled.isNotEmpty,
+      )) {
+        return;
+      }
     }
     await refreshAll();
   }
@@ -438,65 +521,65 @@ class CustomRuleSetStore {
       }
       final folder = '$dir/custom_rule_sets';
       Directory(folder).createSync(recursive: true);
-      final next = <CustomRuleSetFile>[];
+      final next = {for (final f in files) f.url: f};
       final errors = <String>[];
       for (final set in sets) {
         if (!set.enabled) continue;
-        final ext = format == RuleFormat.wire ? 'txt' : 'list';
         final base = '$folder/${_hash(set.url)}';
-        final path = '$base.$ext';
-        final rawPath = '$base.raw';
-        final rawFile = File(rawPath);
-        String body;
+        final rawFile = File('$base.raw');
+        final old = next[set.url];
         try {
-          final req = await client
-              .getUrl(Uri.parse(set.url))
-              .timeout(const Duration(seconds: 20));
-          final resp = await req.close().timeout(const Duration(seconds: 30));
-          if (resp.statusCode != 200) {
-            await resp.drain<void>();
-            throw HttpException('HTTP ${resp.statusCode}');
-          }
-          final bytes = await resp
-              .timeout(const Duration(seconds: 60))
-              .fold<List<int>>(<int>[], (all, chunk) => all..addAll(chunk));
-          body = utf8.decode(bytes, allowMalformed: true);
-          if (body.contains('\u0000')) {
-            throw const FormatException('MRS binary is not supported');
-          }
-          final tmp = File('$rawPath.tmp');
-          tmp.writeAsStringSync(body, flush: true);
-          tmp.renameSync(rawPath);
-        } catch (e) {
-          if (rawFile.existsSync()) {
-            body = rawFile.readAsStringSync(); // stale copy is better than none
-          } else {
+          List<String> lines;
+          try {
+            final req = await client
+                .getUrl(Uri.parse(set.url))
+                .timeout(const Duration(seconds: 20));
+            final resp = await req.close().timeout(const Duration(seconds: 30));
+            if (resp.statusCode != 200) {
+              await resp.drain<void>().timeout(const Duration(seconds: 15));
+              throw HttpException('HTTP ${resp.statusCode}');
+            }
+            final body = await resp
+                .timeout(const Duration(seconds: 60))
+                .transform(utf8.decoder)
+                .join();
+            if (body.contains('\u0000')) {
+              throw const FormatException('MRS binary is not supported');
+            }
+            if (!sets.contains(set)) continue; // removed during download
+            lines = convert(body, set, format, checkDownload: true);
+            _replace(rawFile, body);
+          } catch (e) {
             errors.add('${set.name}: $e');
-            continue;
+            // A malformed response is a failed download too. A re-enabled
+            // set may have only its previous raw copy to recover from.
+            if (old != null && await _usableFile(File(old.path))) continue;
+            if (!sets.contains(set)) continue;
+            next.remove(set.url);
+            if (!rawFile.existsSync()) continue;
+            lines = convert(
+              rawFile.readAsStringSync(),
+              set,
+              format,
+              checkDownload: true,
+            );
           }
+          final entry = _install(base, set, lines, old);
+          if (entry == null) {
+            next.remove(set.url); // every entry is switched off
+          } else {
+            next[set.url] = entry;
+          }
+        } catch (e) {
+          errors.add('${set.name}: $e');
         }
-        final lines = convert(body, set, format);
-        if (lines.isEmpty) {
-          if (set.disabled.isEmpty) errors.add('${set.name}: 没有可用的规则');
-          continue; // all entries switched off: drop the rule set for now
-        }
-        final out = File(path);
-        out.writeAsStringSync('${lines.join('\n')}\n', flush: true);
-        next.add(
-          CustomRuleSetFile(
-            url: set.url,
-            path: path,
-            verdict: set.verdict,
-            behavior: set.behavior,
-            count: lines.length,
-          ),
-        );
       }
-      files = next;
-      lastRefresh = DateTime.now();
+      final previous = files;
+      files = _inSetOrder(next.values);
+      if (errors.isEmpty) lastRefresh = DateTime.now();
       lastError = errors.join('；');
       await _save();
-      await onChanged?.call();
+      if (!listEquals(previous, files)) await onChanged?.call();
       return lastError;
     } catch (e) {
       lastError = '$e';
@@ -512,13 +595,15 @@ class CustomRuleSetStore {
   static List<String> convert(
     String body,
     CustomRuleSet set,
-    RuleFormat format,
-  ) => convertRuleSet(
+    RuleFormat format, {
+    bool checkDownload = false,
+  }) => convertRuleSet(
     body,
     behavior: set.behavior,
     verdict: set.verdict,
     format: format,
     disabled: set.disabled,
+    checkDownload: checkDownload,
   );
 
   static String _hash(String s) {

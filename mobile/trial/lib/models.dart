@@ -868,6 +868,8 @@ class NameRule {
   }
 
   static const listKind = 'list';
+  static const clashListKind = 'clash-list';
+  static const _listKinds = {listKind, clashListKind};
   static const verdicts = ['direct', 'proxy', 'block'];
   static const _aliases = {
     'domain-suffix': 'suffix',
@@ -878,9 +880,8 @@ class NameRule {
 
   String get line => '$kind,${value.trim()},$verdict';
 
-  /// Whether this rule is a file of names (`list,<path>,<verdict>`) rather
-  /// than one name: its value is the file's path.
-  bool get isList => kind == listKind;
+  /// A managed file rather than a manual rule; its value is the file path.
+  bool get isList => _listKinds.contains(kind);
 
   /// Split at the outer commas to preserve counted repetitions in regexes.
   static NameRule? parse(String line) {
@@ -893,7 +894,7 @@ class NameRule {
     ];
     var kind = p[0].trim().toLowerCase();
     kind = _aliases[kind] ?? kind;
-    if (!kinds.contains(kind) && kind != listKind) return null;
+    if (!kinds.contains(kind) && !_listKinds.contains(kind)) return null;
     var verdict = p[2].trim().toLowerCase();
     verdict = _aliases[verdict] ?? verdict;
     if (!isPattern(kind) && p[1].contains(',')) return null;
@@ -918,7 +919,7 @@ class NameRule {
     final kind = '${j['kind'] ?? ''}';
     final value = '${j['value'] ?? ''}'.trim();
     final verdict = '${j['verdict'] ?? ''}'.trim();
-    if ((!kinds.contains(kind) && kind != listKind) ||
+    if ((!kinds.contains(kind) && !_listKinds.contains(kind)) ||
         value.isEmpty ||
         verdict.isEmpty) {
       return null;

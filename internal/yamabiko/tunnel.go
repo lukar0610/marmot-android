@@ -505,7 +505,13 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 	}()
 	cache.from(live.exits)
 	streams.setOpener(live)
-	control := newMeteredControl(live, live.names(), "", apps, desk, stop, meter, streams.DialContext)
+	nc, _ := parseNamesConfig(doc)
+	resolver := insideResolver(dnsOrNone(doc), nc.Probe)
+	var downloadDial dialFunc
+	if inside != nil && resolver.IsValid() {
+		downloadDial = insideDial(inside, sys.own, live, resolver)
+	}
+	control := newMeteredControl(live, live.names(), "", apps, desk, stop, meter, streams.speedDial(resolver, downloadDial))
 	node.keeper = keeps(control)
 	node.start()
 	defer node.stop()
@@ -516,18 +522,14 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 	// update can still race cleanup or the next tunnel using the same files.
 	var writers sync.WaitGroup
 	defer func() { stop(); writers.Wait() }()
-	var downloadDial dialFunc
 	if desk != nil && eff.beside != "" {
 		// A program's own sockets do not go by an adapter of the system's, so
 		// the lists are asked for from inside the tunnel: their host's name of
 		// a resolver there, the connection as a stream where the exit takes
 		// them and as packets where it does not.
-		nc, _ := parseNamesConfig(doc)
-		if resolver := insideResolver(dnsOrNone(doc), nc.Probe); resolver.IsValid() {
-			dial := insideDial(inside, sys.own, live, resolver)
-			downloadDial = dial
+		if downloadDial != nil {
 			keeper := listKeeper{cfgPath: eff.beside, now: eff.now, desk: desk, apps: apps,
-				client: &http.Client{Transport: &http.Transport{DialContext: dial, TLSClientConfig: listsTLS}}}
+				client: &http.Client{Transport: &http.Transport{DialContext: downloadDial, TLSClientConfig: listsTLS}}}
 			writers.Go(func() { keepLists(ctx, keeper) })
 		} else {
 			log.Print("yamabiko: names: lists named by address are not fetched: there is no resolver through the tunnel to ask for their hosts (dns is empty, and every probe resolver is one over HTTPS)")
@@ -907,12 +909,22 @@ func (r *directRouter) goBy(d *conf.Doc) error {
 	// Snapshot the Android book once for routing, DNS and the ledger. Only
 	// the adapter's outside set is affected by per-rule exceptions.
 	domestic := domesticCIDRs(d, r.chinaBook)
-	home := append(domestic, d.Strs("route.direct")...)
+	// The domestic book already excludes the tunnel resolvers. A manual
+	// network must not add them back to either the adapter or the desk.
+	through := throughResolvers(d)
+	reserved := alone(through)
+	extra := d.Strs("route.direct")
+	for i := range extra {
+		extra[i] = strings.TrimSpace(extra[i])
+	}
+	extra = cidrsOf(without(prefixesOf(extra), reserved))
+	home := append(domestic, extra...)
 	direct := home
 	if homeComesIn(d) {
-		direct = d.Strs("route.direct")
+		direct = extra
 	}
 	out, in := rules.Networks()
+	out = without(out, reserved)
 	if len(out)+len(in) > 0 {
 		direct = cidrsOf(without(append(out, prefixesOf(direct)...), in))
 	}
@@ -936,7 +948,7 @@ func (r *directRouter) goBy(d *conf.Doc) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.static, r.through = set, throughResolvers(d)
+	r.static, r.through = set, through
 	r.home, r.prefixes = home, direct
 	if r.meter != nil {
 		r.meter.SetChina(isChina)
@@ -985,10 +997,13 @@ func (r *directRouter) outside(addr netip.Addr) bool {
 	via, single := r.hosts[addr]
 	static, through := r.static, r.through
 	r.mu.Unlock()
+	if slices.Contains(through, addr) {
+		return false
+	}
 	if single {
 		return !via
 	}
-	if r.listed != nil && !slices.Contains(through, addr) {
+	if r.listed != nil {
 		// A list's network stands over the direct networks: those are the
 		// wide ones, a country's, and a list's the exception written into them.
 		if out, has := r.listed(addr); has {

@@ -314,11 +314,14 @@ class CustomRuleEntriesPage extends StatefulWidget {
 
 class _CustomRuleEntriesPageState extends State<CustomRuleEntriesPage> {
   String _query = '';
+  // Keep row positions stable during edits and don't re-read a large list on
+  // every search keystroke. Only the switches change while the page is open.
+  late final _all = widget.store.editableEntriesOf(widget.index).toList();
 
   @override
   Widget build(BuildContext context) {
     final set = widget.store.sets[widget.index];
-    final all = widget.store.entriesOf(widget.index);
+    final all = _all;
     final q = _query.trim().toLowerCase();
     final shown = q.isEmpty
         ? all
@@ -352,8 +355,17 @@ class _CustomRuleEntriesPageState extends State<CustomRuleEntriesPage> {
                   title: Text(e.value),
                   subtitle: Text(e.kind),
                   onChanged: (v) async {
-                    await widget.store.setEntryEnabled(widget.index, e.key, v);
-                    if (mounted) setState(() {});
+                    final error = await widget.store.setEntryEnabled(
+                      widget.index,
+                      e.key,
+                      v,
+                    );
+                    if (!mounted) return;
+                    setState(() {});
+                    if (error != null) {
+                      ScaffoldMessenger.of(this.context)
+                          .showSnackBar(SnackBar(content: Text(error)));
+                    }
                   },
                 );
               },

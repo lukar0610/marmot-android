@@ -9,10 +9,14 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/AFK-in-RL/tsubasa/relay"
+	"github.com/AFK-in-RL/yamabiko/internal/traffic"
 )
 
 // speed.go — GET /speed: how fast a download goes through the tunnel now.
@@ -29,6 +33,38 @@ const (
 	speedTimeout      = 30 * time.Second
 	speedURL          = "https://speed.cloudflare.com/__down"
 )
+
+// speedDial keeps numeric targets on the ordinary stream path. For a name,
+// use the same in-tunnel resolver as list downloads. With the names desk off
+// there is no inside stack, so only an exit that opens by name can do it.
+func (r *streamRouter) speedDial(resolver netip.AddrPort, byName dialFunc) dialFunc {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if _, err := netip.ParseAddrPort(addr); err == nil {
+			return r.DialContext(ctx, network, addr)
+		}
+		if !resolver.IsValid() {
+			return nil, fmt.Errorf("no in-tunnel resolver for %s", addr)
+		}
+		var c net.Conn
+		var err error
+		if byName != nil {
+			c, err = byName(ctx, network, addr)
+		} else {
+			o, ok := r.openerFor(func(p placedOpener) relay.Transport { return p.openerBy(defaultLane) }).(namedOpener)
+			if !ok || !o.NamesAvailable() {
+				return nil, fmt.Errorf("exit cannot open %s by name", addr)
+			}
+			c, err = o.OpenNamed(resolver, addr)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return metered(c, r.meter, ctx, network, addr, traffic.RouteProxy), nil
+	}
+}
 
 // speedHandler answers GET /speed?bytes=N[&url=U]: it downloads N bytes (10
 // MiB by default) from Cloudflare's speed endpoint through dial and answers
@@ -77,7 +113,9 @@ func speedHandler(dial func(context.Context, string, string) (net.Conn, error)) 
 		ctx, cancel := context.WithTimeout(r.Context(), speedTimeout)
 		defer cancel()
 		tr := &http.Transport{
-			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			// Transport detaches its dial from request cancellation for reuse.
+			// This transport serves one test; keep its deadline during DNS too.
+			DialContext: func(_ context.Context, network, addr string) (net.Conn, error) {
 				return dial(ctx, network, addr)
 			},
 			TLSHandshakeTimeout:   12 * time.Second,

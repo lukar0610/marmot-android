@@ -96,7 +96,8 @@ type Rules struct {
 	patterns  []keywordRule // explicit expressions before suffixes; list patterns remain keywords
 	addresses []keywordRule // manual IPv4 direct expressions
 	addrCache *[256]atomic.Pointer[addressMatch]
-	listed    listed
+	listed    listed // suffixes
+	full      listed // exact names in converted Clash lists
 	count     int
 	direct    int       // how many of them say direct
 	sum       hash.Hash // of every rule added and every list entry read, in order
@@ -145,11 +146,11 @@ type ListUse struct {
 	Rule     Rule   // what it says of the list, for its networks as for its names
 }
 
-func (u *ListUse) read() (List, error) {
+func (u *ListUse) read(clash bool) (List, error) {
 	if u.Category != "" {
 		return ReadCategory(u.Path, u.Category)
 	}
-	return ReadList(u.Path)
+	return readList(u.Path, clash)
 }
 
 // Lists are the lists the rules named, in the order of their rules.
@@ -249,7 +250,7 @@ func validName(s string) bool {
 // Reads says whether Add reads a line of route.rules with this for its first field.
 func Reads(kind string) bool {
 	kind = strings.ToLower(strings.TrimSpace(kind))
-	return IsNet(kind) || slices.Contains([]string{"domain", "full", "suffix", "domain-suffix", "keyword", "domain-keyword", "list", "geosite", "country", "regex", "ip-regex"}, kind)
+	return IsNet(kind) || slices.Contains([]string{"domain", "full", "suffix", "domain-suffix", "keyword", "domain-keyword", "list", "clash-list", "geosite", "country", "regex", "ip-regex"}, kind)
 }
 
 // IsNet says whether one with this is about a network.
@@ -263,6 +264,7 @@ func IsNet(kind string) bool {
 //	suffix,example.com,proxy         the name and everything under it
 //	keyword,tracker,block            any name with the word in it
 //	list,names.txt,direct            every name in a file, each as a suffix
+//	clash-list,names.list,direct     a local file with exact DOMAIN entries
 //	list,https://example.org/a.txt,block    the same, of the copy kept of an address
 //	geosite,netflix,proxy            a category of the file at r.Categories (geosite.go)
 //	cidr,203.0.113.0/24,direct       the addresses in a network
@@ -316,24 +318,21 @@ func (r *Rules) add(line, dir string, read bool) error {
 			r.patterns = append(r.patterns, entry)
 		}
 		r.counted(nil, rule)
-	case "domain", "full":
+	case "domain", "full", "suffix", "domain-suffix":
 		name := cleanName(value)
 		if !validName(name) {
 			return fmt.Errorf("rule %q: %q is not a domain name", line, value)
 		}
-		r.counted(r.exact[name], rule)
-		r.exact[name] = rule
-	case "suffix", "domain-suffix":
-		name := cleanName(value)
-		if !validName(name) {
-			return fmt.Errorf("rule %q: %q is not a domain name", line, value)
+		manual, table := r.suffix, &r.listed
+		if kind == "domain" || kind == "full" {
+			manual, table = r.exact, &r.full
 		}
-		old := r.suffix[name]
-		if of, ok := r.listed.find(name); ok && old == nil {
+		old := manual[name]
+		if of, ok := table.find(name); ok && old == nil {
 			old = &r.lists[of].Rule
 		}
 		r.counted(old, rule)
-		r.suffix[name] = rule
+		manual[name] = rule
 	case "keyword", "domain-keyword":
 		word := strings.ToLower(value)
 		if word == "" || strings.ContainsAny(word, " \t") {
@@ -368,7 +367,7 @@ func (r *Rules) add(line, dir string, read bool) error {
 			r.home = rule
 		}
 		r.count++
-	case "list", "geosite":
+	case "list", "clash-list", "geosite":
 		if value == "" && !read {
 			return fmt.Errorf("rule %q names no list", line)
 		}
@@ -378,7 +377,7 @@ func (r *Rules) add(line, dir string, read bool) error {
 		} else if !read {
 			return nil
 		}
-		list, err := use.read()
+		list, err := use.read(kind == "clash-list")
 		if use.Remote && errors.Is(err, fs.ErrNotExist) {
 			use.Missing, err = true, nil
 		} else if errors.Is(err, errNoCategory) { // it may have had one until it was fetched again
@@ -406,17 +405,21 @@ func (r *Rules) add(line, dir string, read bool) error {
 			note("\t", n.String())
 			r.net(n, nets)
 		}
-		for _, name := range list.Names {
-			note("\t", name)
-			if r.suffix[name] != nil {
-				continue // a list does not overrule a rule written out
+		addNames := func(entries []string, mark string, manual map[string]*Rule, table *listed) {
+			for _, name := range entries {
+				note(mark, name)
+				if manual[name] != nil {
+					continue // a list does not overrule a rule written out
+				}
+				var old *Rule
+				if was, ok := table.put(name, of); ok {
+					old = &r.lists[was].Rule
+				}
+				r.counted(old, &use.Rule)
 			}
-			var old *Rule
-			if was, ok := r.listed.put(name, of); ok {
-				old = &r.lists[was].Rule
-			}
-			r.counted(old, &use.Rule)
 		}
+		addNames(list.Names, "\t", r.suffix, &r.listed)
+		addNames(list.exact, "\t=", r.exact, &r.full)
 		for _, word := range list.Keywords {
 			note("\t~", word)
 			r.keyword(keywordRule{word: strings.Clone(word), rule: use.Rule.of(word)}) // the rest of the list is not kept with it
@@ -429,6 +432,10 @@ func (r *Rules) add(line, dir string, read bool) error {
 		return fmt.Errorf("rule %q has no such kind %q", line, parts[0])
 	}
 	return nil
+}
+
+func (r *Rule) fromList() bool {
+	return strings.HasPrefix(r.Text, "list,") || strings.HasPrefix(r.Text, "clash-list,")
 }
 
 // of is a list's rule for one entry of it.
@@ -449,7 +456,7 @@ func (r *Rules) net(n netip.Prefix, rule uint16) {
 	m, key := r.nets[n.Bits()], netKey(n.Addr())
 	if was, there := m[key]; !there {
 		r.count++
-	} else if !strings.HasPrefix(r.netRules[was].Text, "list,") {
+	} else if !r.netRules[was].fromList() {
 		return
 	}
 	m[key] = rule
@@ -487,7 +494,7 @@ func (r *Rules) ipPattern(addr netip.Addr, key uint32) *Rule {
 func (r *Rules) directException(key uint32, bits int) *Rule {
 	for ; bits >= 0; bits-- {
 		if of, ok := r.nets[bits][key&^(1<<(32-bits)-1)]; ok {
-			if rule := r.netRules[of]; !strings.HasPrefix(rule.Text, "list,") {
+			if rule := r.netRules[of]; !rule.fromList() {
 				if rule.Verdict == Direct {
 					return rule
 				}
@@ -522,7 +529,7 @@ func (r *Rules) ofNet(addr netip.Addr) iter.Seq[*Rule] {
 					continue
 				}
 				rule := r.netRules[of]
-				if first && rule.Verdict == Proxy && strings.HasPrefix(rule.Text, "list,") {
+				if first && rule.Verdict == Proxy && rule.fromList() {
 					if pattern == nil {
 						pattern = r.directException(key, bits-1)
 					}
@@ -644,7 +651,11 @@ func (r *Rules) keyword(k keywordRule) {
 // listUse is where the list that a rule of this kind names is read from.
 func (r *Rules) listUse(kind, value, dir string) (use ListUse, err error) {
 	if kind != "geosite" {
-		return listAt(value, dir)
+		use, err = listAt(value, dir)
+		if kind == "clash-list" && use.Remote {
+			return use, fmt.Errorf("clash-list requires a local file")
+		}
+		return use, err
 	}
 	if value == "" || strings.ContainsAny(value, " \t") {
 		return use, fmt.Errorf("a category is one word, netflix say")
@@ -681,7 +692,7 @@ func (r *Rules) ListsIn(lines []string, dir string) (out []ListUse, err error) {
 	for _, line := range lines {
 		parts := strings.SplitN(line, ",", 3)
 		kind := strings.ToLower(strings.TrimSpace(parts[0]))
-		if len(parts) != 3 || kind != "list" && kind != "geosite" {
+		if len(parts) != 3 || kind != "list" && kind != "clash-list" && kind != "geosite" {
 			continue
 		}
 		use, err := r.listUse(kind, strings.TrimSpace(parts[1]), dir)
@@ -733,7 +744,11 @@ func (r *Rules) ofName(name string) iter.Seq[*Rule] {
 			return
 		}
 		name = strings.Trim(strings.ToLower(name), ".")
-		if rule := r.exact[name]; rule != nil && !yield(rule) {
+		if rule := r.exact[name]; rule != nil {
+			if !yield(rule) {
+				return
+			}
+		} else if of, ok := r.full.find(name); ok && !yield(r.lists[of].Rule.of(name)) {
 			return
 		}
 		for _, p := range r.patterns {
@@ -786,21 +801,26 @@ const maxListEntries = 1 << 20
 // List is what a list file holds for the rules.
 type List struct {
 	Names    []string // each a suffix
+	exact    []string // DOMAIN in a local clash-list
 	Keywords []string
 	Patterns []*regexp.Regexp
 	Nets     []netip.Prefix // IPv4 networks and addresses: not names, and the caller's to route
 	Skipped  int            // lines that are rules of another kind: about programs, IPv6, network numbers
 }
 
-func (l *List) entries() int { return len(l.Names) + len(l.Keywords) + len(l.Patterns) + len(l.Nets) }
+func (l *List) entries() int {
+	return len(l.Names) + len(l.exact) + len(l.Keywords) + len(l.Patterns) + len(l.Nets)
+}
 
 // ReadList reads a file of domain names; see ParseList.
-func ReadList(path string) (List, error) {
+func ReadList(path string) (List, error) { return readList(path, false) }
+
+func readList(path string, clash bool) (List, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return List{}, err
 	}
-	return ParseList(path, data)
+	return parseList(path, data, clash)
 }
 
 // ParseList reads domain names, one to a line, in any of the forms such lists
@@ -819,7 +839,9 @@ func ReadList(path string) (List, error) {
 // over and counted. A line that is none of these fails the whole list: one
 // half read would send the names it lost the wrong way without a word. from
 // is said in the errors.
-func ParseList(from string, data []byte) (List, error) {
+func ParseList(from string, data []byte) (List, error) { return parseList(from, data, false) }
+
+func parseList(from string, data []byte, clash bool) (List, error) {
 	var out List
 	n := 0
 	for line := range strings.SplitSeq(string(data), "\n") { // the names are parts of that one string
@@ -828,8 +850,10 @@ func ParseList(from string, data []byte) (List, error) {
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") || strings.HasPrefix(line, ";") || line == "payload:" {
 			continue
 		}
-		entry, kind := listEntry(line)
+		entry, kind := listEntry(line, clash)
 		switch kind {
+		case 'e':
+			out.exact = append(out.exact, entry)
 		case 'n':
 			out.Names = append(out.Names, entry)
 		case 'k':
@@ -857,10 +881,11 @@ func ParseList(from string, data []byte) (List, error) {
 	return out, nil
 }
 
-// listEntry reads one line of a list: a name ('n'), a keyword ('k'), a pattern ('r'), an IPv4
+// listEntry reads one line of a list: a suffix ('n'), an exact name ('e'), a keyword ('k'), a pattern ('r'), an IPv4
 // network ('a', as a prefix), a rule of another kind to pass over ('s'), or
 // nothing a list holds (0).
-func listEntry(line string) (string, byte) {
+func listEntry(line string, clash bool) (string, byte) {
+	nameKind := byte('n')
 	if i := strings.Index(line, " #"); i >= 0 { // a comment after the entry
 		line = strings.TrimSpace(line[:i])
 	}
@@ -881,6 +906,9 @@ func listEntry(line string) (string, byte) {
 		switch kind = strings.ToUpper(strings.TrimSpace(kind)); {
 		case kind == "DOMAIN-SUFFIX" || kind == "DOMAIN":
 			line = value
+			if clash && kind == "DOMAIN" {
+				nameKind = 'e'
+			}
 		case kind == "DOMAIN-KEYWORD":
 			word := strings.ToLower(value)
 			if word == "" || strings.ContainsAny(word, " \t") {
@@ -898,7 +926,7 @@ func listEntry(line string) (string, byte) {
 		return net, kind
 	}
 	if name := cleanName(line); validName(name) {
-		return name, 'n'
+		return name, nameKind
 	}
 	return "", 0
 }

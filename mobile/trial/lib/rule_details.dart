@@ -189,17 +189,8 @@ class RuleDetailsBridge {
               return error.isEmpty ? '通道 $lane 已切到 $node' : '切换失败：$error';
             }
           } else {
-            if (!RegExp(r'^[a-z0-9_-]{1,32}$').hasMatch(lane)) {
-              return '通道名限 1–32 位字母、数字、- 或 _';
-            }
-            if (const [
-                  ...NameRule.verdicts,
-                  'reject',
-                  'smart',
-                ].contains(lane) ||
-                s.lanes.containsKey(lane)) {
-              return '通道名已使用或保留';
-            }
+            final problem = s.newLaneError(lane);
+            if (problem != null) return problem;
           }
           await s.setLane(lane, node);
         case 'rule.default':
@@ -244,8 +235,7 @@ class RuleDetailsBridge {
             final set = store.sets[i];
             if (!set.enabled) return '请先启用规则集';
             _all = _matches = [
-              for (final e in store.entriesOf(i)) e.key,
-              ...set.disabled,
+              for (final e in store.editableEntriesOf(i)) e.key,
             ];
             _url = set.url;
             _page = 0;
@@ -267,7 +257,7 @@ class RuleDetailsBridge {
           final i = store.sets.indexWhere((e) => e.url == _url);
           if (i < 0) return 'back';
           if (_matches.skip(_page * _size).take(_size).contains(args.first)) {
-            await store.setEntryEnabled(i, args.first, args.last);
+            return await store.setEntryEnabled(i, args.first, args.last);
           }
       }
     } catch (e) {
