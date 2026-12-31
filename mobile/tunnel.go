@@ -121,7 +121,7 @@ func StartTunnel(config, stateDir string, flow PacketFlow) (string, error) {
 	tunnel.Unlock()
 
 	last := leaveWord(stateDir)
-	stopWatching := watchMemory(flow.MemoryLeft, last.tell)
+	stopWatching := watchMemory(runtime.GOOS, flow.MemoryLeft, last.tell)
 	dev := &flowDevice{in: in, flow: flow, wake: make(chan struct{}, 1)}
 	type up struct {
 		settings yamabiko.TunnelSettings

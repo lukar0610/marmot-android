@@ -129,6 +129,7 @@ class YamabikoCorePlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Activ
             "tunnelRunning" -> result.success(mobile.Mobile.tunnelRunning())
             "start" -> {
                 val config = call.arguments as? String ?: ""
+                VpnSession.serviceError = null
                 // start() blocks until the tunnel is up (<= ~20s): run it off the
                 // platform thread and answer on the main thread.
                 Thread {
@@ -145,8 +146,10 @@ class YamabikoCorePlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Activ
             "running" -> result.success(mobile.Mobile.tunnelRunning() || mobile.Mobile.running())
             "listening" -> result.success(mobile.Mobile.listening())
             "lastError" -> run {
-                val te = mobile.Mobile.tunnelLastError()
-                result.success(if (te.isNotEmpty()) te else mobile.Mobile.lastError())
+                // An adapter failure stops the core normally, so its error may be empty.
+                result.success(
+                    VpnSession.serviceError ?: mobile.Mobile.tunnelLastError().ifEmpty { mobile.Mobile.lastError() },
+                )
             }
             "logs" -> result.success(mobile.Mobile.logs())
             "version" -> result.success(mobile.Mobile.version())
@@ -266,13 +269,13 @@ class YamabikoCorePlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Activ
         i.putExtra("config", config)
         if (perAppMode.isNotEmpty()) i.putExtra("perAppMode", perAppMode)
         if (perApp.isNotEmpty()) i.putStringArrayListExtra("perApp", ArrayList(perApp))
-        VpnSession.startError = null
+        VpnSession.serviceError = null
         VpnSession.pending = true
         try {
             ctx.startService(i)
         } catch (e: RuntimeException) {
             VpnSession.pending = false
-            VpnSession.startError = e.message ?: e.toString()
+            VpnSession.serviceError = e.message ?: e.toString()
         }
     }
 
@@ -324,7 +327,7 @@ class YamabikoCorePlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Activ
         val deadline = SystemClock.elapsedRealtime() + ms
         while (SystemClock.elapsedRealtime() < deadline) {
             if (vpnUp()) return null
-            VpnSession.startError?.let { return it }
+            VpnSession.serviceError?.let { return it }
             val te = mobile.Mobile.tunnelLastError()
             if (te.isNotEmpty()) return te
             try {
@@ -447,5 +450,5 @@ object VpnSession {
     @Volatile var pending = false // start requested, service not yet entered
     @Volatile var active = false // service owns an attempt or an established tunnel
     @Volatile var established = false // Builder.establish returned a descriptor
-    @Volatile var startError: String? = null
+    @Volatile var serviceError: String? = null
 }

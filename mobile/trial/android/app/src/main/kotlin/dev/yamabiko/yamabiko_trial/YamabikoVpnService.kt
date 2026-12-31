@@ -11,8 +11,10 @@ import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.VpnService
 import android.os.Build
+import android.os.Handler
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
+import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
@@ -20,14 +22,12 @@ import android.util.Log
 import dev.yamabiko.core.VpnSession
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.InetSocketAddress
-import java.nio.ByteBuffer
-import java.nio.channels.ClosedByInterruptException
-import java.nio.channels.FileChannel
 
 /**
  * The system VPN, in the core's own adapter mode (yamabiko.RunTunnel).
@@ -46,7 +46,7 @@ import java.nio.channels.FileChannel
  * (addDisallowedApplication), so its sockets leave on the ordinary network.
  */
 class YamabikoVpnService : VpnService() {
-    private var tun: ParcelFileDescriptor? = null
+    @Volatile private var tun: ParcelFileDescriptor? = null
     private var out: FileOutputStream? = null
 
     @Volatile private var running = false
@@ -90,7 +90,7 @@ class YamabikoVpnService : VpnService() {
         }
         starting = true
         stopping = false
-        VpnSession.startError = null
+        VpnSession.serviceError = null
         VpnSession.active = true
         VpnSession.pending = false
         System.setProperty(PROP_USER_STOP, "0")
@@ -137,7 +137,7 @@ class YamabikoVpnService : VpnService() {
             mobile.Mobile.startTunnel(config, state.path, flow)
         } catch (t: Throwable) {
             Log.w(TAG, "startTunnel failed", t)
-            if (!stopping) failStart(t.message ?: t.toString())
+            if (!stopping) failTunnel(t.message ?: t.toString())
             return
         }
         if (stopping) {
@@ -150,7 +150,7 @@ class YamabikoVpnService : VpnService() {
         val settings = try {
             JSONObject(settingsJson)
         } catch (t: Throwable) {
-            failStart("Invalid VPN adapter settings: ${t.message}")
+            failTunnel("Invalid VPN adapter settings: ${t.message}")
             return
         }
         // What the core says the adapter is to be given.
@@ -201,11 +201,11 @@ class YamabikoVpnService : VpnService() {
             }
             b.establish()
         } catch (t: Throwable) {
-            failStart("VPN establish failed: ${t.javaClass.simpleName}: ${t.message}")
+            failTunnel("VPN establish failed: ${t.javaClass.simpleName}: ${t.message}")
             return
         }
         if (pfd == null) {
-            failStart("VPN establish returned no adapter; check VPN permission")
+            failTunnel("VPN establish returned no adapter; check VPN permission")
             return
         }
         val input = FileInputStream(pfd.fileDescriptor)
@@ -224,7 +224,7 @@ class YamabikoVpnService : VpnService() {
         if (Build.VERSION.SDK_INT >= 24) VpnTileService.refresh()
         Log.i(TAG, "tunnel up: $settingsJson")
 
-        val r = Thread({ readLoop(input, input.channel) }, "yamabiko-tun-read")
+        val r = Thread({ readLoop(pfd, input) }, "yamabiko-tun-read")
         reader = r
         r.start()
         // Name the application behind the flows the core cannot name itself.
@@ -359,90 +359,57 @@ class YamabikoVpnService : VpnService() {
         }
     }
 
-    /** Reads the adapter for as long as the tunnel runs: each packet goes to the core. */
-    private fun readLoop(input: FileInputStream, ch: FileChannel) {
-        val buf = ByteBuffer.allocateDirect(65535)
-        val batch = ByteArrayOutputStream(128 * 1500)
-        val pfd = tun ?: return
-        val pollFd = StructPollfd().apply {
-            fd = pfd.fileDescriptor
-            events = OsConstants.POLLIN.toShort()
-        }
-        while (running) {
-            // The adapter's fd does not block a read that has nothing to give:
-            // FileChannel.read answers 0 at once, and asking again in a loop
-            // kept one core at 100% for as long as the tunnel sat idle. poll()
-            // sleeps until a packet is there, so idle costs nothing.
-            val ready = try {
-                Os.poll(arrayOf(pollFd), -1)
-            } catch (_: Throwable) {
-                break
+    /** An interrupted poll/read is not EOF. Never leave the VPN up without its reader. */
+    private fun readLoop(pfd: ParcelFileDescriptor, input: FileInputStream) {
+        try {
+            val ch = input.channel
+            val pollFd = StructPollfd().apply {
+                fd = pfd.fileDescriptor
+                events = OsConstants.POLLIN.toShort()
             }
-            if (!running) break
-            if (ready <= 0) continue
-            buf.clear()
-            val n = try {
-                ch.read(buf)
-            } catch (_: ClosedByInterruptException) {
-                break
-            } catch (_: Throwable) {
-                break
-            }
-            if (n < 0) break
-            if (n == 0) {
-                try {
-                    Thread.sleep(2)
-                } catch (_: InterruptedException) {
-                    break
+            val fds = arrayOf(pollFd)
+            val errors = OsConstants.POLLERR or OsConstants.POLLHUP or OsConstants.POLLNVAL
+            readTunPackets(
+                active = { running && !stopping && tun === pfd },
+                poll = {
+                    // A cross-thread close need not wake poll. The timeout only
+                    // rechecks ownership; an idle tunnel is perfectly healthy.
+                    val ready = Os.poll(fds, 30_000)
+                    val events = pollFd.revents.toInt()
+                    if (ready > 0 && events and errors != 0) throw IOException("TUN poll: $events")
+                    ready > 0 && events and OsConstants.POLLIN != 0
+                },
+                read = { ch.read(it) },
+                available = {
+                    try {
+                        input.available() > 0
+                    } catch (_: IOException) {
+                        false // batching is optional; return to poll
+                    }
+                },
+                retryable = { e ->
+                    // Os.poll throws ErrnoException directly, FileChannel can wrap it.
+                    val errno = (e as? ErrnoException ?: e.cause as? ErrnoException)?.errno
+                    errno == OsConstants.EINTR || errno == OsConstants.EAGAIN || e is InterruptedIOException
+                },
+                submit = { mobile.Mobile.inputPackets(it) },
+            )
+        } catch (e: Exception) {
+            // Serialize with start/stop. Closing the old descriptor during a
+            // restart must never take down its replacement or report a fault.
+            Handler(mainLooper).post {
+                if (running && !stopping && tun === pfd) {
+                    failTunnel("VPN 读取中断：${e.message ?: e.javaClass.simpleName}")
                 }
-                continue
-            }
-            if (!running) break
-            batch.reset()
-            putPacket(batch, buf, n)
-            // What the adapter has waiting beyond the packet just read goes in the same batch:
-            // one call through the binding for each packet is what costs.
-            var count = 1
-            while (count < 128) {
-                val waiting = try {
-                    input.available()
-                } catch (_: Throwable) {
-                    0
-                }
-                if (waiting <= 0) break
-                buf.clear()
-                val m = try {
-                    ch.read(buf)
-                } catch (_: Throwable) {
-                    -1
-                }
-                if (m <= 0) break
-                putPacket(batch, buf, m)
-                count++
-            }
-            if (!running) break
-            try {
-                mobile.Mobile.inputPackets(batch.toByteArray())
-            } catch (_: Throwable) {
             }
         }
     }
 
-    /** Adds the n bytes just read into buf to the batch: the length in two bytes, then the packet. */
-    private fun putPacket(batch: ByteArrayOutputStream, buf: ByteBuffer, n: Int) {
-        batch.write((n shr 8) and 0xff)
-        batch.write(n and 0xff)
-        buf.flip()
-        val packet = ByteArray(n)
-        buf.get(packet)
-        batch.write(packet)
-    }
-
-    /** A start that did not come up: take what is left down and drop the service. */
-    private fun failStart(reason: String) {
+    /** A startup or adapter failure: take what is left down and drop the service. */
+    private fun failTunnel(reason: String) {
         if (stopping) return
         Log.w(TAG, reason)
-        VpnSession.startError = reason
+        VpnSession.serviceError = reason
         tearDown()
         try {
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -485,6 +452,7 @@ class YamabikoVpnService : VpnService() {
         starter = null
         out = null
         reader?.interrupt()
+        reader = null
         val dead = tun
         tun = null
         val previous = teardown

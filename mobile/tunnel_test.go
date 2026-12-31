@@ -9,12 +9,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/AFK-in-RL/tsubasa/checksum"
 	"github.com/AFK-in-RL/tsubasa/crypto"
+	"github.com/AFK-in-RL/tsubasa/memory"
+	"github.com/AFK-in-RL/tsubasa/netstack"
 	"github.com/AFK-in-RL/tsubasa/relay"
 	"github.com/AFK-in-RL/tsubasa/sizing"
 )
@@ -75,6 +79,41 @@ func question(id uint16, name string) []byte {
 	binary.BigEndian.PutUint16(p[24:], uint16(8+len(q)))
 	copy(p[28:], q)
 	return p
+}
+
+type flowAttempt chan struct{}
+
+func (a flowAttempt) DialContext(context.Context, string, string) (net.Conn, error) {
+	a <- struct{}{}
+	return nil, net.ErrClosed // no real network access
+}
+
+// Android reports no native allowance. With the extension's 34 MiB fallback,
+// a busy tunnel could still answer /status but netstack would silently turn
+// away both TCP and UDP before even asking the dialer.
+func TestAndroidBusyTunnelAcceptsNewFlows(t *testing.T) {
+	stop := watchMemory("android", func() int64 { return 0 }, func(int64) {})
+	defer stop()
+	if !memory.Short() {
+		t.Fatal("the phone must still use compact per-connection buffers")
+	}
+	attempt := make(flowAttempt, 1)
+	stack, err := netstack.New(1380, attempt, func([]byte) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stack.Close()
+	busy := make([]byte, 40<<20)
+	runtime.GC()
+	p := question(1, "local.test")
+	checksum.Header(p)
+	stack.Inject(p)
+	select {
+	case <-attempt:
+	case <-time.After(time.Second):
+		t.Fatalf("no new flow: live=%d limit=%d full=%v", memory.Live(), memory.Limit(), memory.Full())
+	}
+	runtime.KeepAlive(busy)
 }
 
 // The calls a VPN service makes, in the order it makes them: the keys from

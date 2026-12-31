@@ -644,6 +644,28 @@ void main() {
       },
     );
 
+    test('a failed adapter reports its cause while the core drains', () async {
+      const reason = 'VPN 读取中断：TUN EOF';
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        switch (call.method) {
+          case 'startVpn':
+          case 'tunnelRunning':
+            return true;
+          case 'vpnActive':
+            return false;
+          case 'lastError':
+            return reason;
+          default:
+            return null;
+        }
+      });
+      await state.addNode(a);
+      await state.start();
+      await Future<void>.delayed(Duration.zero);
+      expect(state.conn, ConnState.error);
+      expect(state.lastError, reason);
+    });
+
     test('a late stopped poll cannot stop the replacement VPN', () async {
       final old = Completer<bool>();
       var polls = 0;

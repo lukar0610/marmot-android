@@ -1483,6 +1483,15 @@ class AppState extends ChangeNotifier {
       byUser = await YamabikoCore.takeUserStop();
     } catch (_) {}
     if (epoch != _pollEpoch) return;
+    // The adapter may fail before the native core finishes shutting down.
+    // Ask for its reason on either path, never on an intentional disconnect.
+    if (!byUser) {
+      try {
+        final reason = await YamabikoCore.lastError();
+        if (reason.isNotEmpty) error = _cleanError(reason);
+      } catch (_) {}
+      if (epoch != _pollEpoch) return;
+    }
     _stopHop();
     _vpnExpected = false;
     try {
@@ -1502,16 +1511,7 @@ class AppState extends ChangeNotifier {
     try {
       final running = await YamabikoCore.tunnelRunning();
       if (epoch != _pollEpoch) return;
-      if (!running) {
-        var err = '';
-        try {
-          err = await YamabikoCore.lastError();
-        } catch (_) {}
-        return await _disconnected(
-          epoch,
-          err.isNotEmpty ? _cleanError(err) : '连接已断开',
-        );
-      }
+      if (!running) return await _disconnected(epoch, '连接已断开');
     } catch (_) {}
     if (epoch != _pollEpoch) return;
     if (_vpnExpected) {
