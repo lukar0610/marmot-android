@@ -10,11 +10,13 @@ gomobile-bound Go core and adds two things the iOS trial does not have:
 - `android/app/src/main/kotlin/dev/yamabiko/yamabiko_trial/YamabikoVpnService.kt`
   — a `VpnService`. It raises a TUN interface (config from `tun-addr`,
   `route.split = "client"`) and feeds it straight to the core's own adapter
-  mode (`mobile.StartTunnel` / `PacketFlow`): a reader thread feeds batches
+  mode (`mobile.StartPacketTunnel` / `PacketFlow`): a reader thread feeds batches
   from the TUN descriptor into `mobile.Mobile.inputPackets`, and the core
   writes its replies back through `writePacket` into the same descriptor.
-  `memoryLeft()` returns zero on Android, so the core uses its fallback
-  memory budget. Nothing sits between the adapter and the core — no tun2socks,
+  Kotlin keeps the descriptor and notifies the core of default network
+  changes. Batches flush after 128 packets or about 192 KB, whichever comes
+  first, without splitting a packet. `memoryLeft()` returns zero on Android,
+  so the core uses its 96 MiB Android budget. Nothing sits between the adapter and the core — no tun2socks,
   no local SOCKS hop. The core's `RunTunnel` (`internal/yamabiko/tunnel.go`)
   runs the name desk, a userspace gVisor stack for the direct (mainland
   China) flows the system's adapter cannot keep out, and the tsubasa tunnel
@@ -46,7 +48,7 @@ gomobile-bound Go core and adds two things the iOS trial does not have:
 - Android uses UDP to reach the exit. Links with `faketcp`, `faketcp-auto`,
   or legacy `auto` and `tcp` require the server's UDP listener. A browser
   handshake uses `look=quic` on Android. Supply comma-separated SNI names
-  or leave SNI blank to let the core choose. A 313.91 link may include
+  or leave SNI blank to let the core choose. Links since 313.91 may include
   `ports=443,8443` (one to eight distinct UDP ports). These ports belong to
   the node, not all lanes, and replace the app's hop timer. `ports` works
   with `also`, but not with `via`.

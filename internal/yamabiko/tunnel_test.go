@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -26,6 +27,21 @@ import (
 	"github.com/AFK-in-RL/yamabiko/internal/names"
 	"github.com/AFK-in-RL/yamabiko/internal/subscribe"
 )
+
+// Tests use local exits only; don't request an external exit-location page.
+func TestMain(m *testing.M) {
+	whereElse = false
+	os.Exit(m.Run())
+}
+
+// A stream adapter on Linux and Android can take whole TCP segments even
+// when the relay chain carries much smaller datagrams.
+func streamAdapterMTU(within int) int {
+	if runtime.GOOS == "linux" || runtime.GOOS == "android" {
+		return 65535
+	}
+	return within
+}
 
 // phone stands for a phone's system: what its applications send into the
 // adapter comes out of ReadPacket, and what is written to the adapter goes to
@@ -234,7 +250,7 @@ rules = ["domain,blocked.example,block"]
 auto = false
 `)
 	s := r.settings
-	if s.Address != "10.9.0.2" || s.Prefix != 24 || s.MTU != 1380 || !slices.Equal(s.DNS, []string{"198.51.100.53"}) || !s.IPv6 {
+	if s.Address != "10.9.0.2" || s.Prefix != 24 || s.MTU != streamAdapterMTU(1380) || !slices.Equal(s.DNS, []string{"198.51.100.53"}) || !s.IPv6 {
 		t.Fatalf("what the adapter is to be given: %+v", s)
 	}
 	if !slices.Equal(s.Outside, []string{"127.0.0.1/32", "203.0.113.0/24"}) {
@@ -571,7 +587,7 @@ probe = ["192.0.2.53"]
 // its link): the link's address is the chain's first relay and its via the
 // chain's password, and the session is with the server at the chain's end
 // under the node's own password, which no relay has. A page comes through it
-// as a stream, and the adapter is given the MTU such a session carries.
+// as a stream. The tunnel still has to fit packets through the chain.
 func TestANodeIsReachedThroughAChainThatCarriesItsSession(t *testing.T) {
 	const password, chain = "the node's own password, for this test alone", "the chain's password, another one"
 	t.Setenv("TSUBASA_PASSWORD", "")
@@ -601,7 +617,7 @@ func TestANodeIsReachedThroughAChainThatCarriesItsSession(t *testing.T) {
 	go relay.NewMiddle(mid, last.LocalAddr().(*net.UDPAddr), hop, hop).Run(ctx)
 
 	node := subscribe.Node{Name: "test", Server: mid.LocalAddr().String(), Password: password, Via: chain}
-	r := startTunnelWith(t, fmt.Sprintf(`
+	config := fmt.Sprintf(`
 nodes = [%q]
 active = "test"
 tun-addr = "10.9.0.2/24"
@@ -614,9 +630,14 @@ china-direct = false
 
 [names]
 auto = false
-`, subscribe.URI(node)))
-	if _, want := relay.CarriedSizes(0); r.settings.MTU != want {
-		t.Fatalf("the adapter's MTU: %d, want %d, what a carried session takes in one datagram", r.settings.MTU, want)
+`, subscribe.URI(node))
+	_, within := relay.CarriedSizes(0)
+	if got := tunMTU(mustDoc(t, config)); got != within {
+		t.Fatalf("the chain's packet MTU: %d, want %d", got, within)
+	}
+	r := startTunnelWith(t, config)
+	if want := streamAdapterMTU(within); r.settings.MTU != want {
+		t.Fatalf("the adapter's MTU: %d, want %d", r.settings.MTU, want)
 	}
 	if got := r.phone.fetch(t, siteAt); got != page {
 		t.Fatalf("the page through the chain: %d bytes, want %d", len(got), len(page))

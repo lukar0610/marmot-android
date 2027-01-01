@@ -15,7 +15,10 @@ internal inline fun readTunPackets(
 ) {
     val buf = ByteBuffer.allocateDirect(65535)
     val packet = ByteArray(buf.capacity())
-    val batch = ByteArrayOutputStream(128 * 1500)
+    // At the stream adapter's 65535-byte MTU, 128 packets could retain
+    // over 8 MiB. Flush by bytes too, always finishing the last packet.
+    val batchTarget = 128 * 1500
+    val batch = ByteArrayOutputStream(batchTarget)
     while (active()) {
         val ready = try {
             poll()
@@ -47,7 +50,7 @@ internal inline fun readTunPackets(
             batch.write(n and 0xff)
             batch.write(packet, 0, n)
             count++
-        } while (count < 128 && active() && available())
+        } while (count < 128 && batch.size() < batchTarget && active() && available())
         if (count != 0 && active()) submit(batch.toByteArray())
     }
 }

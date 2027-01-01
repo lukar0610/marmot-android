@@ -35,10 +35,35 @@ func (r *tunnelRun) directCounts(t *testing.T) (int, int) {
 	return st.Direct.TCP, st.Direct.DialFail
 }
 
+// A Quick Settings start immediately after an upgrade can reuse a 2.14
+// snapshot: it has the lookup preference, but no separate ask-where key.
+func TestExitLookupRespectsSavedTilePreference(t *testing.T) {
+	previous := whereElse
+	whereElse = true
+	defer func() { whereElse = previous }()
+	for _, tc := range []struct {
+		config string
+		want   bool
+	}{
+		{"[traffic]\nlookup = false", false},
+		{"[traffic]\nlookup = true", true},
+		{"ask-where = false\n[traffic]\nlookup = true", false},
+		{"ask-where = true\n[traffic]\nlookup = false", true},
+	} {
+		var live liveClient
+		if err := live.asksWhere(mustDoc(t, tc.config)); err != nil {
+			t.Fatal(err)
+		}
+		if live.asks != tc.want {
+			t.Errorf("%q: exit lookup = %v, want %v", tc.config, live.asks, tc.want)
+		}
+	}
+}
+
 // A mainland-China address in the tunnel's built-in list: with route.split =
 // "client" (what the phone asks for) and china-direct = true, a connection to
-// it is sent out from here, not through the exit. With china-direct = false
-// (global mode) nothing is sent out from here.
+// it is sent out from here, not through the exit. Global mode overrides
+// the saved direct preference and any matching rule.
 func TestChinaDirectWithClientSplitSendsChinaOut(t *testing.T) {
 	const password = "a test password, not used anywhere else"
 	t.Setenv("TSUBASA_PASSWORD", "")
@@ -63,6 +88,7 @@ func TestChinaDirectWithClientSplitSendsChinaOut(t *testing.T) {
 	// Rule mode: a connection to 223.5.5.5 (chnroute) goes direct.
 	r := startTunnel(t, password, exit, `
 [route]
+mode = "rules"
 china-direct = true
 split = "client"
 
@@ -94,7 +120,9 @@ auto = false
 	// Global mode: the same address is not sent out from here.
 	r = startTunnel(t, password, exit, `
 [route]
-china-direct = false
+mode = "global"
+china-direct = true
+rules = ["cidr,223.5.5.5/32,direct"]
 split = "client"
 
 [names]
@@ -221,17 +249,22 @@ func (r *tunnelRun) checkAndroidFlow(t *testing.T, remote, route string, size in
 		if code, body := r.tunnel.Control("POST", "/traffic/owners", owners); code != 204 {
 			t.Fatalf("set owner: %d %s", code, body)
 		}
-		var rows []traffic.Flow
-		code, body = r.tunnel.Control("GET", "/traffic/flows", nil)
-		if code != 200 || json.Unmarshal(body, &rows) != nil {
-			t.Fatalf("ledger flows: %d %s", code, body)
-		}
-		for _, row := range rows {
-			if row.Remote == remote && row.Local == f.Local && row.App == app && row.Route == route && row.Up > 0 && row.Down >= uint64(size) {
-				return
+		// The reply may reach the phone before the writer goroutine
+		// resumes after Write and credits the request to the ledger.
+		waitUntil(t, route+" bytes for "+remote, time.Second, func() bool {
+			var rows []traffic.Flow
+			code, body := r.tunnel.Control("GET", "/traffic/flows", nil)
+			if code != 200 || json.Unmarshal(body, &rows) != nil {
+				t.Fatalf("ledger flows: %d %s", code, body)
 			}
-		}
-		t.Fatalf("missing %s bytes for %s: %s", route, remote, body)
+			for _, row := range rows {
+				if row.Remote == remote && row.Local == f.Local && row.App == app && row.Route == route && row.Up > 0 && row.Down >= uint64(size) {
+					return true
+				}
+			}
+			return false
+		})
+		return
 	}
 	t.Fatalf("missing owner request for %s: %s", remote, body)
 }

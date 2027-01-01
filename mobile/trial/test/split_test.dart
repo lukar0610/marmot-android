@@ -178,6 +178,7 @@ void main() {
         t,
         contains('rules = ["suffix,example.com,proxy", "keyword,ads,block"]'),
       );
+      expect(t, contains('[route]\nmode = "rules"'));
       expect(t, contains('china-direct = true'));
       expect(t, isNot(contains('[lanes]')));
     });
@@ -194,9 +195,18 @@ void main() {
       final t = buildConfig(hopNode, split: SplitMode.rule, batterySaver: true);
       expect(t, contains('paths = 1'));
       expect(t, contains('[fec]\nenabled = false'));
+      expect(t, contains('ask-where = false'));
       expect(t, contains('lookup = false'));
       expect(t, contains('exits = ["HK=198.51.100.10:15300"]'));
       expect(t, isNot(contains('HK~')));
+    });
+
+    test('exit and address lookups follow the same preference', () {
+      for (final enabled in [false, true]) {
+        final t = buildConfig(n, split: SplitMode.global, ipLookup: enabled);
+        expect(t.split('[fec]').first, contains('ask-where = $enabled'));
+        expect(t, contains('[traffic]\nlookup = $enabled'));
+      }
     });
 
     test('lanes switch the config to nodes and add the table', () {
@@ -242,6 +252,7 @@ void main() {
             n.copyWith(name: 'JP'),
           ],
         );
+        expect(t, contains('[route]\nmode = "global"'));
         expect(t, contains('china-direct = false'));
         expect(t, isNot(contains('rules =')));
         expect(t, isNot(contains('[lanes]')));

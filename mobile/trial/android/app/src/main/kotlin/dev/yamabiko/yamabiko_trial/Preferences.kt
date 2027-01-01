@@ -129,7 +129,7 @@ internal fun Settings(p: Panel, send: Send) {
             Preference("省电模式", "单路径，关闭纠错、跳端口和归属查询。切换会重连。", p.yes("battery")) {
                 send("battery", it)
             }
-            Preference("IP 归属查询", "将没有域名的地址交给 ip-api.com 查询。", p.yes("lookup")) {
+            Preference("IP 归属查询", "用 ip-api.com 标注无域名的地址，通过隧道向 Cloudflare 查询出口地区。下次连接生效。", p.yes("lookup")) {
                 send("lookup", it)
             }
         }

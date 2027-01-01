@@ -155,7 +155,7 @@ class _SettingsPageState extends State<SettingsPage> {
                             ),
                           ),
                           subtitle: const Text(
-                            '把没有域名的地址交给 ip-api.com 标注归属，离线时退回只显示 IP',
+                            '用 ip-api.com 标注无域名的地址，通过隧道向 Cloudflare 查询出口地区。下次连接生效。',
                             style: TextStyle(fontSize: 12),
                           ),
                         ),

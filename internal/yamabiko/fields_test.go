@@ -406,6 +406,11 @@ look = "quic"
 look-name = "www.example.org"
 server-ports = [443, 8443]
 renew-flows = false
+ask-where = false
+knock = true
+[route]
+mode = "global"
+auto = true
 `)
 	// The test's configs must name every key yamabiko knows, or it tests less
 	// than it says.
@@ -521,7 +526,10 @@ func TestFieldsNodesAsFieldsAndThePassword(t *testing.T) {
 		t.Errorf("the countries a form may choose: %d of them", len(codes))
 	}
 	delete(defaults, "countries")
-	for field, values := range map[string][]string{"kinds": ruleKinds(), "ways": ways} {
+	for field, values := range map[string][]string{
+		"kinds": ruleKinds(), "ways": ways,
+		"by": {"by:site", "by:connection"}, "goes": {"goes:last"},
+	} {
 		got, _ := json.Marshal(defaults[field])
 		want, _ := json.Marshal(values)
 		if !bytes.Equal(got, want) {

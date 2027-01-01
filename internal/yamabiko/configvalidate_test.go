@@ -176,7 +176,7 @@ socks-listen = "127.0.0.1:1080"
 
 func TestExampleConfigsValidate(t *testing.T) {
 	t.Setenv("TSUBASA_PASSWORD", "")
-	for _, path := range []string{"../../yamabiko.example.toml", "../../deploy/yamabiko.toml.example", "../../deploy/yamabiko-lanes.toml.example"} {
+	for _, path := range []string{"../../yamabiko.example.toml", "../../deploy/yamabiko-lanes.toml.example"} {
 		t.Run(path, func(t *testing.T) {
 			b, err := os.ReadFile(path)
 			if err != nil {

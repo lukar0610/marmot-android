@@ -4,9 +4,9 @@
   <img src="docs/icon.png" width="128" alt="Marmot icon">
 </p>
 
-基于 [yamabiko](https://github.com/AFK-in-RL/yamabiko) 的安卓客户端。核心的完整文档：[简体中文](README.zh.md) · [English](README.upstream.md) · [日本語](README.ja.md)。Jetpack Compose 界面 + Flutter 业务层 + Kotlin `VpnService`：TUN 的每个包直接送进 gomobile 绑定的 Go 核心（`mobile.StartTunnel` / `PacketFlow`），不经过 tun2socks，也没有本地 SOCKS 中转。
+基于 [yamabiko](https://github.com/AFK-in-RL/yamabiko) 的安卓客户端。核心的完整文档：[简体中文](README.zh.md) · [English](README.upstream.md) · [日本語](README.ja.md)。Jetpack Compose 界面 + Flutter 业务层 + Kotlin `VpnService`：TUN 的每个包直接送进 gomobile 绑定的 Go 核心（`mobile.StartPacketTunnel` / `PacketFlow`），不经过 tun2socks，也没有本地 SOCKS 中转。
 
-**服务端兼容性**：当前使用 [yamabiko 313.91](https://github.com/AFK-in-RL/yamabiko/commit/c213a268f9428d187e07b0dce3037109e423d2a8) 和 [tsubasa 313.91](https://github.com/AFK-in-RL/tsubasa/commit/727c725deb15043d7da0b25521cb2513dd4d2a24)，握手协议仍为 v2，可连接 310、312 和 313 系列服务端。如果日志显示 `the peer speaks 1 to 1, this build 2 to 2`，请升级旧服务端。建议两端都使用 313.91。
+**服务端兼容性**：当前使用 [yamabiko 314.67](https://github.com/AFK-in-RL/yamabiko/commit/9e80629aa1fc72381b40dcb1618c39992d7042dc) 和 [tsubasa 314.67 后续修订版](https://github.com/AFK-in-RL/tsubasa/commit/e06cc89237427763668f77b8517386c28983a465)。握手协议仍为 v2，兼容 310–314 系列服务端。部分新功能需同步升级服务端。如果日志显示 `the peer speaks 1 to 1, this build 2 to 2`，请升级旧服务端。
 
 ## 切换界面风格
 
@@ -40,7 +40,7 @@
 - **省电**：连接空闲时 TUN 读循环用 poll() 睡眠（之前空转吃满一个核）；呼吸光斑只在屏幕上时跑（8 fps），退后台停表；退到后台停止轮询，熄屏时 VPN 服务里的循环放慢；核心根据可用内存为并发连接分配共享缓冲预算。
 - **吞吐**：TUN 读循环按批最多 128 包，一次 JNI 交给 Go 核心；前台 1 s 刷新，后台 15 s，仅降辅助心跳，数据面不降速。
 - **快捷设置**：轻点 Android 控制中心的 Marmot 磁贴可开关 VPN，没有配置时自动打开 App；长按磁贴可直接打开 Marmot，不改变 VPN 状态。
-- **诊断**：诊断日志、域名试查、IP 归属查询（ip-api，可关）、检查更新（GitHub Releases）。
+- **诊断**：诊断日志、域名试查、IP 归属查询（ip-api.com 标注地址，Cloudflare 查询出口地区；可关闭，省电模式下均停用）、检查更新（GitHub Releases）。
 
 ## 截图（经典 Flutter）
 

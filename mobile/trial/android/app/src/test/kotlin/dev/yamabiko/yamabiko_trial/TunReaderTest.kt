@@ -39,6 +39,29 @@ class TunReaderTest {
     }
 
     @Test
+    fun widePacketsKeepTheirLengthAndFlushInBoundedBatches() {
+        val packet = ByteArray(65535) { it.toByte() }
+        val framed = byteArrayOf(-1, -1) + packet
+        val batches = mutableListOf<ByteArray>()
+        var reads = 0
+        readTunPackets(
+            active = { batches.size < 2 },
+            poll = { true },
+            read = { buf ->
+                check(++reads <= 4)
+                buf.put(packet)
+                packet.size
+            },
+            available = { reads < 4 },
+            retryable = { false },
+            submit = { batches.add(it) },
+        )
+        assertEquals(2, batches.size)
+        assertArrayEquals(framed + framed + framed, batches[0])
+        assertArrayEquals(framed, batches[1])
+    }
+
+    @Test
     fun closingOrReplacingAdapterWhilePollingDoesNotReadOrSubmit() {
         var current = true
         readTunPackets(

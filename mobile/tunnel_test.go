@@ -143,6 +143,7 @@ exits = ["test=%s"]
 password = %q
 tun-addr = "10.9.0.2/24"
 dns = ["198.51.100.53"]
+ask-where = false
 window = "none"
 calibrate = false
 
@@ -183,9 +184,9 @@ auto = false
 	if _, err := StartTunnel("exits = [", "", f); err == nil || TunnelRunning() {
 		t.Fatalf("a configuration that is not one: StartTunnel returned %v, running %v", err, TunnelRunning())
 	}
-	settings, err := StartTunnel(config, "", f)
+	settings, err := StartPacketTunnel(config, "", f)
 	if err != nil {
-		t.Fatalf("StartTunnel: %v", err)
+		t.Fatalf("StartPacketTunnel: %v", err)
 	}
 	defer StopTunnel()
 	var s struct {
@@ -196,7 +197,11 @@ auto = false
 		Outside []string
 		IPv6    bool
 	}
-	if err := json.Unmarshal([]byte(settings), &s); err != nil || s.Address != "10.9.0.2" || s.Prefix != 24 || s.MTU != 1380 ||
+	wantMTU := 1380
+	if runtime.GOOS == "linux" || runtime.GOOS == "android" {
+		wantMTU = 65535
+	}
+	if err := json.Unmarshal([]byte(settings), &s); err != nil || s.Address != "10.9.0.2" || s.Prefix != 24 || s.MTU != wantMTU ||
 		len(s.DNS) != 1 || s.DNS[0] != "198.51.100.53" || len(s.Outside) != 1 || s.Outside[0] != "127.0.0.1/32" || !s.IPv6 {
 		t.Fatalf("what the adapter is to be given: %s (%v)", settings, err)
 	}

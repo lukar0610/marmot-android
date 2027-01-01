@@ -9,6 +9,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
 import android.net.VpnService
 import android.os.Build
 import android.os.Handler
@@ -33,13 +35,13 @@ import java.net.InetSocketAddress
  * The system VPN, in the core's own adapter mode (yamabiko.RunTunnel).
  *
  * The system owns the adapter: what the applications send into it is read
- * here and handed to the Go core (`mobile.Mobile.inputPacket`), and every
+ * here and handed to the Go core (`mobile.Mobile.inputPackets`), and every
  * packet the core gives back (`mobile.PacketFlow.writePacket`) is written
  * into the adapter. The tunnel, the names desk, the streams and the lanes
  * are all the core's — there is no tun2socks and no SOCKS hop in between.
  *
  * The core says once what the adapter is to have (address, prefix, MTU,
- * resolvers, IPv6): [mobile.Mobile.startTunnel] returns it before the adapter
+ * resolvers, IPv6): [mobile.Mobile.startPacketTunnel] returns it before the adapter
  * is raised. The configuration asks `route.split = "client"`, so every
  * packet comes in and the core sends the direct (mainland-China) ones out
  * itself through its own stack — the application is excluded from the VPN
@@ -60,6 +62,7 @@ class YamabikoVpnService : VpnService() {
     private var starter: Thread? = null
     private var reader: Thread? = null
     private val writeLock = Any()
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.getBooleanExtra(EXTRA_STOP, false) == true) {
@@ -134,7 +137,7 @@ class YamabikoVpnService : VpnService() {
         val settingsJson = try {
             // A cold Quick Settings launch does not attach the Flutter plugin.
             mobile.Mobile.setDataDir(filesDir.absolutePath)
-            mobile.Mobile.startTunnel(config, state.path, flow)
+            mobile.Mobile.startPacketTunnel(config, state.path, flow)
         } catch (t: Throwable) {
             Log.w(TAG, "startTunnel failed", t)
             if (!stopping) failTunnel(t.message ?: t.toString())
@@ -219,6 +222,7 @@ class YamabikoVpnService : VpnService() {
             running = true
             starting = false
             VpnSession.established = true
+            if (Build.VERSION.SDK_INT >= 24) watchNetwork(pfd)
         }
         // Refresh on the actual transition, not when a start was requested.
         if (Build.VERSION.SDK_INT >= 24) VpnTileService.refresh()
@@ -254,6 +258,28 @@ class YamabikoVpnService : VpnService() {
                 }
             }
         }, "yamabiko-tun-watch").start()
+    }
+
+    // Android notifies the service rather than the native network stack.
+    // Register and unregister under the same lock as the adapter itself.
+    @TargetApi(24)
+    private fun watchNetwork(pfd: ParcelFileDescriptor) {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            private fun changed() {
+                if (running && !stopping && tun === pfd) mobile.Mobile.networkChanged()
+            }
+
+            override fun onAvailable(network: Network) = changed()
+            override fun onLost(network: Network) = changed()
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = changed()
+        }
+        try {
+            cm.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Could not monitor network changes", e)
+        }
     }
 
     /** True while the screen is on; the loops back off when it is not. */
@@ -446,6 +472,14 @@ class YamabikoVpnService : VpnService() {
         stopping = true
         running = false
         starting = false
+        networkCallback?.let { callback ->
+            networkCallback = null
+            try {
+                getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(callback)
+            } catch (e: RuntimeException) {
+                Log.w(TAG, "Could not stop network monitor", e)
+            }
+        }
         VpnSession.established = false
         if (Build.VERSION.SDK_INT >= 24) VpnTileService.refresh()
         val worker = starter

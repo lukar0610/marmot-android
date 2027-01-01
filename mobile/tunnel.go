@@ -106,6 +106,17 @@ func (d *flowDevice) Close() error                 { return nil }
 // wrong, if a tunnel is running already, or if the tunnel has not come up
 // within twenty seconds.
 func StartTunnel(config, stateDir string, flow PacketFlow) (string, error) {
+	return startTunnel(config, stateDir, flow, device)
+}
+
+// StartPacketTunnel uses InputPackets and PacketFlow.WritePacket even on Android.
+// Marmot owns the descriptor in Kotlin. The upstream Android panel uses
+// StartTunnel and hands the descriptor to Go with AttachTun instead.
+func StartPacketTunnel(config, stateDir string, flow PacketFlow) (string, error) {
+	return startTunnel(config, stateDir, flow, func(d *flowDevice) relay.PacketIO { return d })
+}
+
+func startTunnel(config, stateDir string, flow PacketFlow, adapter func(*flowDevice) relay.PacketIO) (string, error) {
 	if flow == nil {
 		return "", errors.New("no adapter was given")
 	}
@@ -122,7 +133,7 @@ func StartTunnel(config, stateDir string, flow PacketFlow) (string, error) {
 
 	last := leaveWord(stateDir)
 	stopWatching := watchMemory(runtime.GOOS, flow.MemoryLeft, last.tell)
-	dev := &flowDevice{in: in, flow: flow, wake: make(chan struct{}, 1)}
+	dev := adapter(&flowDevice{in: in, flow: flow, wake: make(chan struct{}, 1)})
 	type up struct {
 		settings yamabiko.TunnelSettings
 		run      *yamabiko.Tunnel

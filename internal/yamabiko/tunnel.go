@@ -15,6 +15,7 @@ import (
 	"net/netip"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -200,7 +201,12 @@ var exitGrace = 3 * time.Second
 
 func parseRouteSplit(raw string) (string, error) {
 	switch v := strings.ToLower(strings.TrimSpace(raw)); v {
-	case "", splitSystem:
+	case "":
+		if runtime.GOOS == "android" { // it can leave networks out from 13 on, and not thousands of them
+			return splitClient, nil
+		}
+		return splitSystem, nil
+	case splitSystem:
 		return splitSystem, nil
 	case splitClient:
 		return splitClient, nil
@@ -212,6 +218,8 @@ func parseRouteSplit(raw string) (string, error) {
 // prepareForSystem is prepare where the adapter is the system's, with which some things cannot be had.
 func prepareForSystem(doc *conf.Doc) (*prepared, error) {
 	switch {
+	case !setsRoutes(doc):
+		return nil, errors.New("the configuration sets route.auto = false: that is for a machine whose own routes say what goes into the adapter, and here nobody's do")
 	case proxyListen(doc) != "":
 		return nil, errors.New("the configuration sets socks-listen: that is the proxy mode, which has no adapter")
 	case doc.Bool("gateway.enabled", false):
@@ -284,6 +292,7 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 	if err != nil {
 		return err
 	}
+	doc = inForce(doc)
 	split, _ := parseRouteSplit(doc.Str("route.split", ""))
 	// The system keeps this program's own sockets outside its adapter: none is
 	// bound to an interface, and none needs a route.
@@ -293,7 +302,8 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 	activeNode, haveNode := pre.activeNode, pre.haveNode
 
 	tunPrefix, tun6 := tunAddrs(doc) // validated by prepare
-	mtu := tunMTU(doc)
+	within := tunMTU(doc)
+	mtu := adapterMTU(doc, within)
 
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
@@ -405,7 +415,7 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 		return err
 	}
 	if doc.Bool("names.enabled", true) {
-		inside, err = netstack.NewOriginator(uint32(mtu), tunPrefix.Addr(), netip.Addr{}, sys.fromHere)
+		inside, err = netstack.NewOriginator(uint32(within), tunPrefix.Addr(), netip.Addr{}, sys.fromHere)
 		if err != nil {
 			return fmt.Errorf("names: %v", err)
 		}
@@ -464,6 +474,10 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 	}
 	streams.before = append(sys.routers, dr, apps)
 	sys.routers = append(streams.before, streams)
+	if mtu > within {
+		streams.fit = fit{within: within, toApp: toApps}
+		sys.routers = append(sys.routers, streams.fit)
+	}
 	gate := new(onlyAnswers)
 	if err := eff.begin(func(d *conf.Doc) error { gate.open.Store(d.Bool("let-in", false)); return nil }, "let_in"); err != nil {
 		return err
@@ -498,6 +512,10 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 		return nil
 	}, append(served, spoken...)...)
 	eff.has(func(*conf.Doc) error { return nil }, ofRules...)
+	if opt.StateDir != "" {
+		live.keepsWhere(filepath.Join(opt.StateDir, "where"))
+	}
+	_ = eff.begin(live.asksWhere, "ask_where")
 	defer eff.end()
 	defer func() { // an exit is told that this client goes, and the system may end the program as soon as this returns
 		stop()
