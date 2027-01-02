@@ -25,12 +25,12 @@ type effect struct {
 	beside string // what the lists of the rules are found beside, where there is no such file
 
 	mu    sync.Mutex
-	doc   *conf.Doc                  // what the parts go by
 	began map[string]json.RawMessage // the form of what yamabiko started with
 	first map[string]string          // what that comes to
 	saved map[string]string          // and what the last one saved does
 	parts []*part
 	left  atomic.Pointer[remains]
+	doc   atomic.Pointer[conf.Doc] // what the parts go by: whoever asks for it does not wait for one that is being set up
 }
 
 type part struct {
@@ -71,7 +71,7 @@ var (
 		"cc_enabled", "reorder", "reorder_hold", "reorder_depth", "max_rate", "streams_tcp", "renew_flows", "knock"}
 	served = []string{"nodes", "exits", "password", "active"}
 
-	ofRules   = []string{"route_rules", "lanes", "route_refresh", "route_geosite", "route_mode"} // takeRules
+	ofRules   = []string{"route_rules", "lanes", "route_refresh", "route_geosite", "route_mode", "ads_level", "ads_lists", "ads_allow"} // takeRules
 	ofDesk    = []string{"names_auto", "names_domestic", "names_probe", "names_subnet", "names_serve_stale", "names_at_once", "domestic", "direct", "dns", homeIn}
 	ofRoutes  = []string{"domestic", "direct", "dns", "names_probe", homeIn}
 	ofStreams = []string{"streams_tcp", "streams_udp", "streams_http3", "gateway_enabled", "let_in"}
@@ -81,7 +81,7 @@ var (
 	ofProxy   = append([]string{"apps_smart_dns"}, ofAccess...)       // of a proxy alone
 
 	// what a proxy, which has no adapter, does not go by
-	ofNoProxy = []string{"tun", "let_in", "route_auto", "domestic", "direct", "dns", "route_rules", "route_refresh", "route_geosite", "route_mode", "lanes",
+	ofNoProxy = []string{"tun", "let_in", "route_auto", "domestic", "direct", "dns", "route_rules", "route_refresh", "route_geosite", "route_mode", "lanes", "ads_level", "ads_lists", "ads_allow",
 		"names_enabled", "names_auto", "names_remember", "names_domestic", "names_probe", "names_subnet", "names_serve_stale", "names_at_once",
 		"streams_http3", "gateway_enabled", "gateway_lan", "mesh_dir", "mesh_find", "ask_where"}
 
@@ -131,17 +131,14 @@ func comesTo(d *conf.Doc) map[string]string {
 func newEffect(d *conf.Doc) *effect {
 	d = inForce(d)
 	at := comesTo(d)
-	e := &effect{doc: d, began: formOf(d), first: at, saved: at}
+	e := &effect{began: formOf(d), first: at, saved: at}
+	e.doc.Store(d)
 	e.left.Store(new(remains))
 	return e
 }
 
 // now is what the parts go by.
-func (e *effect) now() *conf.Doc {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.doc
-}
+func (e *effect) now() *conf.Doc { return e.doc.Load() }
 
 // has has a part that was set up by what yamabiko started with.
 func (e *effect) has(set func(*conf.Doc) error, of ...string) {
@@ -154,7 +151,7 @@ func (e *effect) has(set func(*conf.Doc) error, of ...string) {
 func (e *effect) begin(set func(*conf.Doc) error, of ...string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if err := set(e.doc); err != nil {
+	if err := set(e.now()); err != nil {
 		return err
 	}
 	e.parts = append(e.parts, &part{of: of, set: set, by: e.saved})
@@ -179,7 +176,8 @@ func (e *effect) take(d *conf.Doc) *remains {
 		log.Printf("yamabiko: what was saved: %v", err)
 		return &remains{problem: err.Error()}
 	}
-	e.doc, e.saved = now, comesTo(d)
+	e.saved = comesTo(d)
+	e.doc.Store(now)
 	for _, p := range e.parts {
 		others := slices.DeleteFunc(slices.Clone(p.of), func(k string) bool { return p.by[k] == e.saved[k] })
 		if p.err = nil; len(others) == 0 {

@@ -89,16 +89,18 @@ name itself, the longest suffix, a keyword, the smallest network, a country. A r
 list, and a later list over an earlier one.
 
 **Your country comes before all of them.** What is in its networks goes straight out and never reaches
-yamabiko, so rules about programs, ports and devices do not see it. To have them see it, write the country's
-rule in the place that it is to have:
+yamabiko, so rules about programs, ports and devices do not see it. Nor does a rule about a site, where a
+program has found the address by itself, without asking yamabiko. To have all of them see it, write the
+country's rule below one about who connects:
 
 ```toml
 rules = ["app,mail.exe,Home", "country,jp,direct"]
 ```
 
-Now the mail goes by `Home` wherever it connects to, and the rest of the country goes direct. You need this
-too for a rule that is to `block` a program there, or to `ask` about it. The one exception is a `device` rule
-with `block` or `ask`, which always sees everything.
+Now the mail goes by `Home` wherever it connects to, and the rest of the country goes direct. That passes
+through yamabiko on its way, which costs some processor time and no speed. You need this too for a rule that
+is to `block` a program there, or to `ask` about it. The one exception is a `device` rule with `block` or
+`ask`, which always sees everything.
 
 ## Your country
 
@@ -316,6 +318,42 @@ things the wrong way. `.mrs` and `.srs` files are not read.
 tunnel, kept in `fetched/` beside the configuration, and fetched again after a day; `refresh = "6h"` changes
 that. If a fetch fails, the copy stays in use.
 
+## Adverts
+
+```toml
+[ads]
+level = "ultra"
+```
+
+Adverts and trackers are then refused by their names, for every program on this device and for the devices that
+have it for their gateway. In the panel it is **Settings**, **Adverts**, where you also see what was blocked today.
+
+| level | |
+|---|---|
+| `off` | nothing, which is how it is until you choose |
+| `standard` | adverts, and the trackers that come with them |
+| `ultra` | also what reports about you: the telemetry of systems, televisions and applications |
+
+203 pages of news, shops and forums asked for 444 things of adverts and trackers each, on average. With
+`standard` it is 19, with `ultra` 11. Of 101 that were timed, half had loaded after 2.0 s, and after 1.3 and 1.1
+with them; nine of ten after 29 s, and after 2.4 and 2.0.
+
+**If something is missing**, let its site through with `allow = ["example.com"]`, which is for all names under it
+too, or with **Allow** in the panel. A few sites ask you to turn the blocking off, and have a button to read on.
+
+The rules have no say in what is an advert: one that sends all of a company somewhere does not open its adverts.
+Only a rule about that very name does.
+
+The lists come from those who keep them: [HaGeZi](https://github.com/hagezi/dns-blocklists),
+[AdGuard](https://github.com/AdguardTeam/AdGuardSDNSFilter),
+[anti-AD](https://github.com/privacy-protection-tools/anti-AD) and [EasyList](https://easylist.to/). They are
+fetched through the tunnel and again after a day, as `refresh` says. `lists = ["https://…", "mine.txt"]` adds
+more: a name on each line, a hosts file, or the forms of AdGuard and dnsmasq.
+
+Adverts that come from the site itself cannot be told by a name: those in videos on YouTube, among search results,
+and between the posts of a social network. In a browser an extension takes care of them, and of the empty places
+that are left on some pages.
+
 ## Categories
 
 `geosite,netflix,video` covers all names of a service, from the
@@ -353,8 +391,8 @@ Names that only your own network knows, such as `nas.lan`, are asked there and g
   The answer has `way`, where it would go, and `by`, the rule. `udp=1`, `addr=`, `device=`, `script=`,
   `time=21:30` and `weekday=6` can be given too.
 
-A name that is not listed was never asked here: the program has DNS of its own, or connects to an address. Its
-connections then go by the address alone.
+A name that is not listed was never asked here: the program has DNS of its own, or connects to an address. For
+HTTPS and HTTP the name is then read from the connection; anything else goes by its address.
 
 ## Rules you already have
 
@@ -397,4 +435,4 @@ system is asked once for each connection: a tenth of a millisecond on Linux, a t
 - Rules send traffic to tsubasa servers. They cannot hand it to a SOCKS proxy or a server of another kind.
 - What goes direct goes by IPv4, and lists have no IPv6 networks. A rule for a server may name one:
   `cidr,2001:db8::/32,office`.
-- As a [proxy](home.md#as-a-proxy) yamabiko has no rules.
+- As a [proxy](home.md#as-a-proxy) yamabiko has no rules, and blocks no adverts.

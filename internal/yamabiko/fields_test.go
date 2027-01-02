@@ -373,6 +373,10 @@ domestic = ["223.5.5.5"]
 probe = ["8.8.8.8"]
 subnet = "101.80.0.0/24"
 serve-stale = "2h"
+[ads]
+level = "standard"
+lists = ["https://example.com/ads.txt"]
+allow = ["allowed.example"]
 [streams]
 tcp = false
 udp = true
@@ -528,7 +532,8 @@ func TestFieldsNodesAsFieldsAndThePassword(t *testing.T) {
 	delete(defaults, "countries")
 	for field, values := range map[string][]string{
 		"kinds": ruleKinds(), "ways": ways,
-		"by": {"by:site", "by:connection"}, "goes": {"goes:last"},
+		"ads_levels": {"off", "standard", "ultra"},
+		"by":         {"by:site", "by:connection"}, "goes": {"goes:last"},
 	} {
 		got, _ := json.Marshal(defaults[field])
 		want, _ := json.Marshal(values)

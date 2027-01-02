@@ -45,6 +45,9 @@ or open it, close the message, and allow it under *System Settings*, *Privacy & 
 
 - **The first start** asks for an administrator's password and makes yamabiko a service. Later starts and
   updates do not ask. macOS may say that an item can now run in the background: this is it.
+- **To remove it**, quit it and put the application into the Trash. The service goes too, within a quarter of a
+  minute. The configuration, with your servers' passwords, stays in `/Library/Application Support/yamabiko`
+  until you delete that too.
 - **Files**: `/Library/Application Support/yamabiko` and `/Library/PrivilegedHelperTools/yamabiko`.
 - **Rules by program are not available**, nor is the gateway for other devices. What is to go direct has to be
   named by site, list or network.
@@ -58,6 +61,8 @@ systemd.
 
 **Without one**, see [below](#without-the-panel-a-service).
 
+- **To remove it**, quit it and delete its folder. The service goes too, and the configuration stays in
+  `/var/lib/yamabiko`.
 - **Files**: `/var/lib/yamabiko`, `/usr/local/libexec/yamabiko` and `/etc/systemd/system/yamabiko.service`.
 - **GNOME shows no tray icons** without the AppIndicator extension. The panel then closes with its window, and
   the tunnel stays up.
@@ -66,7 +71,8 @@ systemd.
 - **In a container**, or as a proxy without root, let UDP sockets hold more, on the host:
   `sysctl -w net.core.rmem_max=8388608`.
 - **A machine that nobody sits at** can run it with fewer rights:
-  [`yamabiko.service`](../deploy/systemd/yamabiko.service) is a unit to start from.
+  [`yamabiko.service`](../deploy/systemd/yamabiko.service) is a unit to start from. The panel makes a service of
+  the same name: have one of the two.
 
 ## OpenWrt
 
@@ -81,8 +87,8 @@ to be installed. It is a preview.
 - **Choose which apps use the tunnel** under *Settings*, *Tunnel*. Rules by program are for computers.
 - **Have it always on**: in Android's settings under *Network & internet*, *VPN*, yamabiko, turn on *Always-on
   VPN*. *Block connections without VPN* also keeps apps off the network while yamabiko is off.
-- **Private DNS**: leave it at *Automatic*. A resolver that you name there is asked directly, and rules by
-  site do not hold then.
+- **Private DNS**: if you have named a resolver there, Android asks it directly. yamabiko then takes the names
+  from the connections.
 - **Going as TCP** is not possible on a phone. A server set to it is reached over UDP.
 - **If the VPN stops when you swipe yamabiko away**, or after a while in the background, the phone's maker
   ends apps to save battery. Allow yamabiko to start by itself and to run in the background without limits.
@@ -127,7 +133,7 @@ From then on that copy is the configuration: change it there, or from the panel.
 | `-for USER` as well | who may control it, if not you |
 | `yamabiko -install` without `-config` | puts this version in the place of the installed one |
 | `yamabiko -update` | fetches the newest release, for the next start |
-| `yamabiko -uninstall` | removes the service and the program, and leaves the configuration |
+| `yamabiko -uninstall` | removes the service and the program, and leaves the configuration. Where you use a panel with it, it goes when you remove that |
 
 On Windows, `sc.exe start yamabiko` and `sc.exe stop yamabiko` start and stop it. On macOS and Linux:
 
@@ -146,7 +152,7 @@ tun-addr = "10.9.0.2/24,fd09::2/64"   # the server has -tun-addr 10.9.0.1/24,fd0
 let-in = true                         # connections may begin at the server's side too
 
 [route]
-auto = false                          # no routes, no DNS
+auto = false                          # no routes, no DNS, no firewall rule
 ipv6 = "tunnel"                       # for the IPv6 address of the adapter
 
 [streams]
@@ -154,8 +160,9 @@ tcp = false                           # TCP as packets, with the addresses it ha
 ```
 
 What you route into the adapter goes to the server and comes back from there, by IPv4 and IPv6. The way to the
-server itself must not lead into the adapter. One small nftables table stays on Linux: it keeps others on your
-own network from sending to the adapter's address, and touches nothing that is routed.
+server itself must not lead into the adapter. Without `auto = false` a rule on Linux turns away what others on your
+own network send to the adapter's address. Here that is for your firewall:
+`nft add rule inet filter input ip daddr 10.9.0.2 iifname != "yamabiko0" fib saddr type != local drop`.
 
 ## Good to know on every system
 
@@ -167,6 +174,6 @@ own network from sending to the adapter's address, and touches nothing that is r
   [network of your machines](https://github.com/AFK-in-RL/tsubasa/blob/main/docs/machines.md).
 - **After a crash or a kill** some routes may be left. The next start removes them, and so does a restart of
   the system.
-- **A browser with DNS of its own** hides its questions from yamabiko, and rules by site do not hold for it.
-  Turn off *secure DNS* (DNS over HTTPS) in the browser's settings.
+- **A browser with DNS of its own** hides its questions from yamabiko. For HTTPS and HTTP the name is then
+  read from the connection, and your rules still hold.
 - **A browser is kept off HTTP/3**, because TCP is faster here. `http3 = true` under `[streams]` lets it.

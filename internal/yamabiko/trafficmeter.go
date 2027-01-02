@@ -5,6 +5,7 @@ package yamabiko
 import (
 	"context"
 	"net"
+	"net/netip"
 
 	"github.com/AFK-in-RL/tsubasa/ferry"
 	"github.com/AFK-in-RL/tsubasa/netstack"
@@ -122,13 +123,6 @@ type meterDialer struct {
 	m      *traffic.Meter
 }
 
-func flowSource(ctx context.Context) string {
-	if src := netstack.Source(ctx); src.IsValid() {
-		return src.String()
-	}
-	return ""
-}
-
 func (d *meterDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
 	c, err := d.dialer.DialContext(ctx, network, addr)
 	if err != nil {
@@ -138,9 +132,27 @@ func (d *meterDialer) DialContext(ctx context.Context, network, addr string) (ne
 }
 
 func metered(c net.Conn, meter *traffic.Meter, ctx context.Context, network, addr, route string) net.Conn {
+	return meteredFrom(c, meter, netstack.Source(ctx), network, addr, route)
+}
+
+// DNS and first-write retries have their own deadline, not the dial context.
+// Attribute each to the socket the application opened, not the replacement.
+func (r *streamRouter) meterFlow(c net.Conn, k flowKey, route string) net.Conn {
+	network := "tcp"
+	if k.UDP {
+		network = "udp"
+	}
+	return meteredFrom(c, r.meter, k.Src, network, k.Dst.String(), route)
+}
+
+func meteredFrom(c net.Conn, meter *traffic.Meter, src netip.AddrPort, network, addr, route string) net.Conn {
 	if meter == nil {
 		return c
 	}
-	proto, l, r := flowProto(network, flowSource(ctx), addr)
+	var local string
+	if src.IsValid() {
+		local = src.String()
+	}
+	proto, l, r := flowProto(network, local, addr)
 	return &meterConn{Conn: c, m: meter, host: hostOnly(addr), route: route, proto: proto, local: l, remote: r, sni: proto == "tcp"}
 }

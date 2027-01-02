@@ -6,7 +6,7 @@
 
 基于 [yamabiko](https://github.com/AFK-in-RL/yamabiko) 的安卓客户端。核心的完整文档：[简体中文](README.zh.md) · [English](README.upstream.md) · [日本語](README.ja.md)。Jetpack Compose 界面 + Flutter 业务层 + Kotlin `VpnService`：TUN 的每个包直接送进 gomobile 绑定的 Go 核心（`mobile.StartPacketTunnel` / `PacketFlow`），不经过 tun2socks，也没有本地 SOCKS 中转。
 
-**服务端兼容性**：当前使用 [yamabiko 314.67](https://github.com/AFK-in-RL/yamabiko/commit/9e80629aa1fc72381b40dcb1618c39992d7042dc) 和 [tsubasa 314.67 后续修订版](https://github.com/AFK-in-RL/tsubasa/commit/e06cc89237427763668f77b8517386c28983a465)。握手协议仍为 v2，兼容 310–314 系列服务端。部分新功能需同步升级服务端。如果日志显示 `the peer speaks 1 to 1, this build 2 to 2`，请升级旧服务端。
+**服务端兼容性**：当前使用 [yamabiko 314.75](https://github.com/AFK-in-RL/yamabiko/commit/f50a2e1654ea6cb12314a0c5ea95a61023ffcb41) 和 [tsubasa 314.75](https://github.com/AFK-in-RL/tsubasa/commit/7cd88a9078cf43215b807d0e3cfac72ce278efbe)。握手协议仍为 v2，兼容 310–314 系列服务端。部分新功能需同步升级服务端。如果日志显示 `the peer speaks 1 to 1, this build 2 to 2`，请升级旧服务端。
 
 ## 切换界面风格
 

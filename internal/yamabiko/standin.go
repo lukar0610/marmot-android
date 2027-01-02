@@ -38,7 +38,6 @@ var errNoAddress = errors.New("the name has no address")
 func (r *streamRouter) toItsName(ctx context.Context, network string, s names.Stand, k flowKey) (net.Conn, error) {
 	// Android attributes traffic to the socket the app opened, including
 	// when the resolved address or chosen route changes on retry.
-	appCtx := ctx
 	f, _ := ctx.Value(booked{}).(*flows.Flow)
 	toOne := func(ctx context.Context) (net.Conn, error) {
 		return eachOf(ctx, s, k.Dst.Port(), func(to netip.AddrPort) (net.Conn, error) {
@@ -56,13 +55,13 @@ func (r *streamRouter) toItsName(ctx context.Context, network string, s names.St
 			if err != nil {
 				return nil, err
 			}
-			return metered(c, r.meter, appCtx, network, k.Dst.String(), route), nil
+			return r.meterFlow(c, k, route), nil
 		})
 	}
 	if _, known := s.Known(); !known && s.Inside && !k.UDP {
 		if o, ok := r.openerAt(f, k, k.Dst.Addr()).(namedOpener); ok && o.NamesAvailable() {
 			if c, err := o.OpenNamed(s.Resolver, net.JoinHostPort(s.Name, strconv.Itoa(int(k.Dst.Port())))); err == nil {
-				b := newBegun(metered(c, r.meter, appCtx, network, k.Dst.String(), traffic.RouteProxy), toOne)
+				b := newBegun(r.meterFlow(c, k, traffic.RouteProxy), toOne)
 				if s.ByAddress {
 					b.known, b.other = s.WhenKnown(), func() bool { return r.elseThan(o, s, f, k) }
 				}
@@ -133,12 +132,15 @@ type begun struct {
 	stop  context.CancelFunc
 	once  sync.Once // settle
 	sure  chan struct{}
+	at    *visit // of one that began by an address (hearsay.go); nil: by a name
 
 	mu      sync.Mutex
 	c       net.Conn
 	sent    []byte     // what was written, until it is sure
 	pending *meterConn // charge the named stream only if it was accepted
 	written int        // bytes the first stream accepted from sent
+	whole   bool       // at has heard what it is for
+	gone    bool       // and has it go elsewhere
 	ended   bool       // and that it was all
 	closed  bool
 }
@@ -168,6 +170,21 @@ func (b *begun) settle() {
 	})
 }
 
+// passLocked has what is written go straight on from now on.
+func (b *begun) passLocked() {
+	select {
+	case <-b.sure:
+	default:
+		if b.pending != nil {
+			b.pending.recordWrite(b.sent[:b.written])
+			b.c = b.pending
+			b.pending = nil
+		}
+		b.sent = nil
+		close(b.sure)
+	}
+}
+
 // confirm selects the route that will actually carry the application's data.
 func (b *begun) confirm(retry bool) {
 	defer b.stop()
@@ -183,7 +200,7 @@ func (b *begun) confirm(retry bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if c != nil {
-		b.c = c
+		b.c, b.pending = c, nil
 		if len(b.sent) > 0 {
 			_, _ = c.Write(b.sent) // if it cannot be, the next Read says so
 		}
@@ -193,13 +210,8 @@ func (b *begun) confirm(retry bool) {
 		if b.closed {
 			_ = c.Close()
 		}
-	} else if b.pending != nil {
-		b.pending.recordWrite(b.sent[:b.written])
-		b.c = b.pending
 	}
-	b.pending = nil
-	b.sent = nil
-	close(b.sure)
+	b.passLocked()
 }
 
 // nowhere is a connection that was not to be made: whoever reads is told so, and not that it is over, as it may be.
@@ -225,6 +237,9 @@ func (b *begun) isElsewhere() bool {
 		if came = true; relay.NoAddress(err) {
 			return true
 		}
+		if b.at != nil && !b.hears(err) {
+			return false
+		}
 		select { // it was asked before this began, and is here as soon, or was lost on its way
 		case <-b.known:
 		case <-time.After(knownIn):
@@ -240,9 +255,23 @@ func (b *begun) isElsewhere() bool {
 		return true
 	}
 	if !came {
-		err = <-first
+		if b.at != nil { // it goes on where it began, and who is there may have much to hear before he answers
+			b.mu.Lock()
+			b.passLocked()
+			b.mu.Unlock()
+		}
+		if err = <-first; b.at != nil {
+			b.hears(err)
+		}
 	}
 	return relay.NoAddress(err)
+}
+
+// hears is at's.
+func (b *begun) hears(err error) (waits bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.at.hears(err)
 }
 
 func closeWrite(c net.Conn) {
@@ -277,8 +306,13 @@ func (b *begun) Write(p []byte) (int, error) {
 		if len(b.sent)+len(p) <= maxSent {
 			defer b.mu.Unlock()
 			b.sent = append(b.sent, p...)
-			n, _ := b.c.Write(p) // if it has failed, who reads finds why
-			b.written += n
+			if b.at != nil && !b.whole && len(b.sent) > 0 {
+				b.whole, b.gone = b.at.says(b.sent)
+			}
+			if !b.gone {
+				n, _ := b.c.Write(p) // if it has failed, who reads finds why
+				b.written += n
+			}
 			return len(p), nil
 		}
 	}

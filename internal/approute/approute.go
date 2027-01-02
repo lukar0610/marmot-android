@@ -5,6 +5,7 @@
 package approute
 
 import (
+	"cmp"
 	"container/list"
 	"encoding/binary"
 	"log"
@@ -200,8 +201,14 @@ func (r *Router) these(which func(Way) bool) (these []settled) {
 // of is where the lines say now that s goes.
 func (r *Router) of(s settled) (w Way, lacks bool) {
 	k, device := Known{For: r.find.At(s.flow.Dst.Addr()), Program: &s.program}, netip.Addr{}
-	if s.name != "" && s.name != k.Name { // the address has others' names too
-		k.For = names.For{Name: s.name, Addr: k.Addr}
+	if s.name != "" {
+		// The connection itself identified the site, even when it happens
+		// to be the last DNS name seen at a shared address.
+		if s.name != k.Name {
+			k.For = names.For{Name: s.name, Addr: k.Addr}
+		} else {
+			k.Shared = false
+		}
 	}
 	if r.find.Who != nil {
 		device = r.find.Who(s.flow)
@@ -245,6 +252,11 @@ func (r *Router) kept(f Flow) (s settled, ok bool) {
 // Called has f go by the name that it has said itself: of an address with several names only that says which it is.
 func (r *Router) Called(f Flow, name string) {
 	if s, ok := r.kept(f); ok {
+		// By the time TCP has supplied a name, a stack has already
+		// accepted it. Only the remote leg can change with the name.
+		if !f.UDP && s.way.Began == "" {
+			s.way.Began = cmp.Or(s.way.To, Proxy)
+		}
 		s.name = name
 		r.again(s)
 	}

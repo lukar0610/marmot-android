@@ -59,6 +59,7 @@ the machine, passwords for others, updates.
 
 - **Choose what goes where.** Rules by site, by published list, by country, by program, by port. Try a
   connection against them before you save. [Routing](docs/routing.md)
+- **Block adverts and trackers.** One setting, for every program and for the devices behind it.
 - **Use several servers at once.** Video by one, work by another, and of several always the nearest.
 - **Be asked first.** A program's new connection waits until you have said yes. Useful for an AI agent.
 - **Serve the whole home.** The TV and the console go through it too, with nothing installed on them.

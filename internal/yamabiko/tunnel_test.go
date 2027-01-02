@@ -408,7 +408,8 @@ func TestSingleAddressesWithoutRoutes(t *testing.T) {
 
 type injectFunc func([]byte)
 
-func (f injectFunc) Inject(p []byte) { f(p) }
+func (f injectFunc) Inject(p []byte)                       { f(p) }
+func (injectFunc) Has(netip.AddrPort, netip.AddrPort) bool { return false }
 
 // Keys derived elsewhere are taken as they are: the process that has them
 // derives none for those passwords.

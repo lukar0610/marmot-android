@@ -50,6 +50,7 @@ var tunnel struct {
 	in      chan *[]byte
 	run     *yamabiko.Tunnel
 	lastErr string
+	word    string // LetAsk
 }
 
 // flowDevice is the adapter as yamabiko.RunTunnel reads and writes it.
@@ -129,6 +130,7 @@ func startTunnel(config, stateDir string, flow PacketFlow, adapter func(*flowDev
 	done := make(chan struct{})
 	in := make(chan *[]byte, 512)
 	tunnel.cancel, tunnel.done, tunnel.in, tunnel.run, tunnel.lastErr = cancel, done, in, nil, ""
+	word := tunnel.word
 	tunnel.Unlock()
 
 	last := leaveWord(stateDir)
@@ -141,7 +143,7 @@ func startTunnel(config, stateDir string, flow PacketFlow, adapter func(*flowDev
 	ready := make(chan up, 1)
 	failed := make(chan error, 1)
 	go func() {
-		opt := yamabiko.TunnelOptions{StateDir: stateDir, Changed: func(s yamabiko.TunnelSettings) {
+		opt := yamabiko.TunnelOptions{StateDir: stateDir, Word: word, Keys: func(keys []byte) error { return PrimeKeys(string(keys)) }, Changed: func(s yamabiko.TunnelSettings) {
 			if b, err := json.Marshal(s); err == nil {
 				flow.ChangeSettings(string(b))
 			}

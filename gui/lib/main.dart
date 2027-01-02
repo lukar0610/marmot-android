@@ -15,10 +15,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show AppExitResponse;
 import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/foundation.dart' show kReleaseMode, listEquals;
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, kReleaseMode, listEquals;
 import 'package:flutter/services.dart' show SystemUiOverlayStyle, rootBundle;
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
@@ -26,6 +28,7 @@ import 'package:launch_at_startup/launch_at_startup.dart';
 import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart';
 
+import 'ads.dart';
 import 'afar.dart';
 import 'asks.dart';
 import 'choosing.dart';
@@ -51,6 +54,7 @@ import 'ruletable.dart';
 import 'serverpage.dart';
 import 'settingspage.dart';
 import 'theme.dart';
+import 'tray.dart';
 import 'whereabouts.dart';
 import 'updating.dart';
 import 'windowbar.dart';
@@ -130,60 +134,14 @@ Future<void> main() async {
             appName: 'yamabiko', appPath: Platform.isLinux ? quoted(exe) : exe);
         if (Platform.isLinux && kReleaseMode) await introduce(exe);
       } catch (_) {/* the desktop does without */}
-      if (await _setupTray()) {
-        await windowManager
-            .setPreventClose(true); // close button -> hide to tray
-        _desktopReady = true;
-        // The tray's menu is the system's, outside the widget tree: it is
-        // written again in the new language.
-        lang.addListener(() => rebuildTrayMenu().ignore());
-      }
+      await drawTray(null);
+      await windowManager.setPreventClose(true); // close button -> hide to tray
+      _desktopReady = true;
     } catch (_) {
       /* run as a normal window if desktop integration is unavailable */
     }
   }
   runApp(const YamabikoApp());
-}
-
-// _setupTray installs the system-tray icon + menu (Show / Run at startup / Quit).
-Future<bool> _setupTray() async {
-  try {
-    await _trayAsks(0);
-    await rebuildTrayMenu();
-    return true;
-  } catch (_) {
-    return false;
-  }
-}
-
-/// The tray's icon, a doorbell: by it is seen that [n] questions are open.
-Future<void> _trayAsks(int n) async {
-  // A Mac's menu bar takes a picture, not an icon file, and a text beside it.
-  await trayManager.setIcon(Platform.isMacOS
-      ? 'assets/mark.png'
-      : 'assets/${n > 0 ? 'tray-ask' : 'tray'}.${Platform.isLinux ? 'png' : 'ico'}');
-  if (Platform.isMacOS) await trayManager.setTitle(n > 0 ? '$n' : '');
-  await trayManager.setToolTip(
-      ['yamabiko', if (n > 0) '${tr('Waiting for an answer')} $n'].join(' · '));
-}
-
-Future<void> rebuildTrayMenu() async {
-  var startup = false;
-  try {
-    startup = await launchAtStartup.isEnabled();
-  } catch (_) {}
-  await trayManager.setContextMenu(Menu(items: [
-    MenuItem(key: 'show', label: tr('Show')),
-    MenuItem.separator(),
-    // On a Mac starting with the system is the system's to set (Login
-    // Items): the plugin's way needs code of its own in the runner.
-    if (!Platform.isMacOS) ...[
-      MenuItem.checkbox(
-          key: 'startup', label: tr('Run at startup'), checked: startup),
-      MenuItem.separator(),
-    ],
-    MenuItem(key: 'quit', label: tr('Quit')),
-  ]));
 }
 
 /// A page that is moved puts a phone's keyboard away.
@@ -315,11 +273,18 @@ class Api {
   }
 
   /// The same, of what gives its answers a mark: [since] is that of the last.
-  Future<Map<String, dynamic>> _news(String path, String? since) =>
-      _see(since == null ? path : '$path?since=$since', since != null);
+  Future<Map<String, dynamic>> _news(String path, String? since) => _see(
+      since == null
+          ? path
+          : '$path${path.contains('?') ? '&' : '?'}since=$since',
+      since != null);
 
   Future<Status> status([String? since]) async =>
       Status.fromJson(await _news('/status', since));
+
+  /// Of that the exits, which of them is used and whether it has answered.
+  Future<Status> stands([String? since]) async =>
+      Status.fromJson(await _news('/status?brief=1', since));
 
   /// Moves to [name], an exit or a node, without a restart: the core reaches
   /// it beside the one in use and moves only once it answers (up to 20 s). For
@@ -520,6 +485,18 @@ class Api {
   /// Which way names have been going, and why (GET /names).
   Future<NamesReport> names([String? since]) async =>
       NamesReport.fromJson(await _news('/names', since));
+
+  /// What has been blocked as an advert today, and by which lists (GET /ads).
+  Future<AdsReport> ads([String? since]) async =>
+      AdsReport.fromJson(await _news('/ads', since));
+
+  /// Has no advert blocked for so long; 0: they are again.
+  Future<void> pauseAds(int minutes) async {
+    final r = await _client
+        .post(Uri.parse('$base/ads/pause?minutes=$minutes'))
+        .within(const Duration(seconds: 5));
+    if (r.statusCode != 200) throw r.body.trim();
+  }
 
   /// Where the connection that [trial] says would go, asking nobody: by the
   /// rules of the configuration [f] that is not saved yet, or by those in
@@ -877,6 +854,8 @@ class _HomeShellState extends State<HomeShell>
       now: widget.now);
 
   Caller? _caller; // while the window is not in front
+  Tray? _tray;
+  AppLifecycleListener? _life; // a Mac asks before it ends the panel
 
   /// It is this phone's own yamabiko.
   late final bool _phone = onPhone && widget.afar == null;
@@ -933,7 +912,9 @@ class _HomeShellState extends State<HomeShell>
     setState(() => _stopping = true);
     var gone = false;
     try {
-      await _api.quit();
+      try {
+        await _api.quit();
+      } on NoContact {/* there is none any more */}
       for (var i = 0; i < 25 && mounted && !gone; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 200));
         try {
@@ -1061,6 +1042,7 @@ class _HomeShellState extends State<HomeShell>
 
   Future<void> _askVersion() async {
     if (!(_launcher?.service ?? false)) return;
+    if (kReleaseMode && CoreLauncher.keeps) _launcher!.sayWhere();
     final v = await _launcher!.version();
     if (mounted) setState(() => _beside = v);
   }
@@ -1097,15 +1079,23 @@ class _HomeShellState extends State<HomeShell>
   void initState() {
     super.initState();
     if (_desktopReady) {
-      trayManager.addListener(this);
       windowManager.addListener(this);
       if (widget.afar == null) {
-        _caller =
-            Caller(_asks, open: _show, waiting: (n) => _trayAsks(n).ignore());
+        trayManager.addListener(this);
+        _tray = Tray((since) => _api.stands(since),
+            starts: () => !(_launcher?.first ?? true));
+        _caller = Caller(_asks, open: _show, waiting: (n) => _tray?.asked = n);
         windowManager
             .isFocused()
             .then((front) => _caller?.front = front, onError: (_) => false);
       }
+    }
+    if (defaultTargetPlatform == TargetPlatform.macOS && widget.afar == null) {
+      // Quit in the menu at the top, and the Dock's, are the tray's.
+      _life = AppLifecycleListener(onExitRequested: () async {
+        onTrayMenuItemClick(MenuItem(key: 'quit'));
+        return AppExitResponse.cancel;
+      });
     }
     if (_phone) {
       vpn.addListener(_vpnNow);
@@ -1119,6 +1109,7 @@ class _HomeShellState extends State<HomeShell>
   void _vpnNow() {
     setState(() {
       if (vpn.value.$1 != Vpn.on) _forget();
+      _misses = 0;
     });
     _poll();
   }
@@ -1179,6 +1170,8 @@ class _HomeShellState extends State<HomeShell>
       windowManager.removeListener(this);
     }
     _caller?.dispose();
+    _tray?.dispose();
+    _life?.dispose();
     if (_phone) {
       vpn.removeListener(_vpnNow);
       opened.removeListener(_openedNow);
@@ -1216,9 +1209,34 @@ class _HomeShellState extends State<HomeShell>
   /// be asked: another start of it brings it back then (linux/runner/main.cc).
   @override
   void onWindowClose() async {
-    await (_asks.on || await trayShown()
-        ? windowManager.hide()
-        : windowManager.destroy());
+    await (_asks.on || await trayShown() ? windowManager.hide() : endPanel());
+  }
+
+  bool _unsure = false; // it is being asked whether something was meant
+
+  /// Whether a person says so again: a menu is easily clicked where it was not
+  /// meant.
+  Future<bool> _sure(String what, String? note, String go) async {
+    await _show();
+    if (_unsure || !mounted) return false;
+    _unsure = true;
+    final sure = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+              title: Text(what),
+              content: note == null ? null : Text(note),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(context, false),
+                    child: Text(tr('Cancel'))),
+                FilledButton(
+                    key: const ValueKey('sure-go'),
+                    onPressed: () => Navigator.pop(context, true),
+                    child: Text(go)),
+              ],
+            ));
+    _unsure = false;
+    return sure ?? false;
   }
 
   @override
@@ -1243,10 +1261,43 @@ class _HomeShellState extends State<HomeShell>
             await launchAtStartup.enable();
           }
         } catch (_) {}
-        await rebuildTrayMenu();
+        _tray?.draw();
+        break;
+      case 'start':
+        setState(_forget); // what it had may be of long ago
+        await _startCore();
+        if (_status == null) await _show(); // why is said there
+        break;
+      case 'stop':
+        if (await _sure(tr('Stop service?'), tr('This closes the tunnel.'),
+            tr('Stop service'))) {
+          await _stopCore();
+        }
+        break;
+      case 'route':
+        await _show();
+        await _route();
         break;
       case 'quit':
-        await windowManager.destroy(); // to close it is not to end a Mac's
+        if (await _sure(
+                tr('Quit yamabiko?'),
+                _status == null
+                    ? null
+                    : tr('This closes the tunnel. To keep it running, close '
+                        'the window instead.'),
+                tr('Quit')) &&
+            await _stopCore()) {
+          await endPanel();
+        }
+        break;
+      case final key? when key.startsWith('to:'):
+        final exit = key.substring(3);
+        await _poll();
+        await _switchTo(exit);
+        final s = _status;
+        if (s?.exits.plain(s.active) != exit) {
+          await _show(); // why is said there
+        }
         break;
     }
   }
@@ -1275,7 +1326,9 @@ class _HomeShellState extends State<HomeShell>
           _error = e is NoContact ? e.why : '$e';
           // One missed answer is a hiccup; three in a row and the figures on
           // the board are no longer anyone's: take them down.
-          if (++_misses >= 3 && _status != null && !_anew) _forget();
+          if (++_misses >= 3 && _status != null && !_anew && !_starting) {
+            _forget();
+          }
         });
         if (_status == null && _atRest == null) _lookAtRest();
       }
@@ -1585,11 +1638,23 @@ class _HomeShellState extends State<HomeShell>
               }
             }),
         // What these show is in the VPN.
+        _Tab.service ||
+        _Tab.machines ||
+        _Tab.names ||
+        _Tab.flows ||
+        _Tab.logs
+            when _phone &&
+                _status == null &&
+                _misses > 2 &&
+                vpn.value.$1 == Vpn.on =>
+          const Unheard(),
         _Tab.machines ||
         _Tab.names ||
         _Tab.flows ||
         _Tab.logs when _phone && _status == null =>
-          AtRest(starting: _starting, onStart: _startCore),
+          vpn.value.$1 == Vpn.off
+              ? AtRest(starting: _starting, onStart: _startCore)
+              : const Center(child: CircularProgressIndicator()),
         _Tab.service => DashboardView(
             status: _status,
             atRest: _atRest ?? const [],
@@ -1622,7 +1687,7 @@ class _HomeShellState extends State<HomeShell>
             onWithSystem: (_launcher?.canBeService ?? false)
                 ? (v) => setState(() => _withSystem = v)
                 : null,
-            starting: _starting || _phone && vpn.value.$1 == Vpn.starting,
+            starting: _starting || _phone && vpn.value.$1 != Vpn.off,
             stoppedHere: _stoppedHere || _phone && vpn.value.$1 == Vpn.off,
           ),
         _Tab.machines => MachinesView(
@@ -2223,6 +2288,30 @@ class AtRest extends StatelessWidget {
             )
           else if (onWithSystem != null)
             WithSystem(withSystem, onChanged: starting ? null : onWithSystem),
+        ]),
+      ));
+}
+
+/// The VPN is on, and nothing is heard of it.
+class Unheard extends StatelessWidget {
+  const Unheard({super.key});
+
+  @override
+  Widget build(BuildContext context) => Center(
+          child: Padding(
+        padding: EdgeInsets.symmetric(horizontal: context.side),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const ServiceMark(Service.unknown, size: 56),
+          const SizedBox(height: 14),
+          Text(tr('Status not available'),
+              textAlign: TextAlign.center,
+              style:
+                  const TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 6),
+          Text(
+              tr('The VPN is on and does not answer. Turn it off and on again.'),
+              textAlign: TextAlign.center,
+              style: TextStyle(color: context.inkSoft)),
         ]),
       ));
 }

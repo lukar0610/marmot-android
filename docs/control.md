@@ -24,9 +24,11 @@ web pages are refused.
 
 | request | | |
 |---|---|---|
-| `GET /status` | ○ | the server in use, the others, each route with its round trip and loss. `where` has for each server, once it is known, the countries where it is entered and comes out, its address there, and how many milliseconds farther than the server sites are |
+| `GET /status` | ○ | the server in use, the others, each route with its round trip and loss. `where` has for each server, once it is known, the countries where it is entered and comes out, its address there, and how many milliseconds farther than the server sites are. With `?brief=1`: only the server in use, the others, and `waiting` until one has answered |
 | `GET /flows` | ○ | what each program is connected to, by which server and which rule |
 | `GET /names` | ○ | the names asked for, which way each went, and why |
+| `GET /ads` | ○ | the adverts blocked today, by which entry of which list, and how the lists are ([adverts](routing.md#adverts)) |
+| `POST /ads/pause?minutes=N` | | blocks none for so long, a day at the most; `0` blocks them again |
 | `GET /route/try?name=N&app=A&port=P` | ○ | where such a connection would go, and by which rule ([more](routing.md#why-did-it-go-there)) |
 | `GET /connections` | ○ | the system's list of connections and their programs |
 | `GET /metrics`, `GET /healthz`, `GET /v1/about` | ○ | figures for Prometheus; `ok`; the version |
@@ -50,9 +52,10 @@ web pages are refused.
 
 ## Waiting for a change
 
-`/status`, `/flows`, `/names`, `/asks` and `/mesh` have a `since` in their answer. Ask again with `?since=`
+`/status`, `/flows`, `/names`, `/ads`, `/asks` and `/mesh` have a `since` in their answer. Ask again with `?since=`
 that value, and the answer comes when something has changed. For the log it is `/logs?after=N&wait=1`. A
-script then never has to ask at intervals.
+script then never has to ask at intervals. `/status` changes with every packet, `/status?brief=1` only when
+another server is in use.
 
 ## Figures for Prometheus
 

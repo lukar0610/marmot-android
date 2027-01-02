@@ -52,6 +52,8 @@ extension with identifiers of their own and a profile for each that has the Netw
   system how much is left after each collection of garbage, keeps 5 MB clear, and takes in less when it runs
   short. The next start says in the log how the last one ended.
 - **The control interface** has no port: the application asks the extension through the system's messages.
+  With some signatures the system passes none on. The application asks at an address inside the tunnel then,
+  with a word that it has given the extension at the start.
 - **Rules by program** are refused, and a server set to TCP is reached over UDP.
 
 ## What is checked

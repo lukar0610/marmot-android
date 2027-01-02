@@ -101,6 +101,9 @@ A sign in the password that is no letter or digit is written as in a web address
 | `route.ipv6` | `"block"` | IPv6 to the internet is refused, and programs take IPv4. `"tunnel"` carries it, and needs an IPv6 address in `tun-addr`. `"direct"` lets it out beside the tunnel |
 | `route.refresh` | `"24h"` | how old a list fetched from an address may get. `"0s"` fetches it once |
 | `route.geosite` | the community's | another file of categories, beside this one or at an `https` address |
+| `ads.level` | `"off"` | adverts and trackers are blocked: `"standard"`, or `"ultra"` for what reports about you as well. [What that does](routing.md#adverts) |
+| `ads.lists` | none | more lists of names to block, each an `https` address or a file beside this one |
+| `ads.allow` | none | sites that are open all the same, each with all under it: `["example.com"]` |
 | `route.auto` | `true` | `false`: yamabiko makes its network adapter and sets no routes and no DNS. For [a router that sets its own](systems.md#a-router-that-sets-its-own-routes) |
 | `route.split` | `"system"` | on a phone: `"client"` has yamabiko sort packets itself, in place of the system |
 | `streams.tcp` | `true` | downloads stay fast on a bad line. `false` sends TCP packet by packet |
@@ -121,7 +124,7 @@ yamabiko reads the DNS questions on this device and decides by the name where a 
 | `names.at-once` | `true` | do not wait for DNS when a name is new: the server connects by the name |
 | `names.serve-stale` | `"1h"` | how long after its time an answer is still used while it is renewed. `"0s"` keeps none |
 | `names.remember` | `true` | keep what was found out for the next start, encrypted |
-| `names.enabled` | `true` | `false`: decide by address alone |
+| `names.enabled` | `true` | `false`: decide by address alone, and block no adverts |
 
 In `names.domestic` and `names.probe` an address such as `"https://223.5.5.5/dns-query"` is asked over HTTPS.
 

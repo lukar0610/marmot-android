@@ -63,6 +63,7 @@ var knownKeys = map[string]bool{
 	"obfs.enabled": true, "obfs.prefix": true,
 	"look": true, "look-name": true, "server-ports": true,
 	"route.china-direct": true, "route.domestic": true, "route.direct": true, "route.rules": true, "route.refresh": true, "route.geosite": true, "route.mode": true, "route.ipv6": true, "route.split": true, "route.auto": true,
+	"ads.level": true, "ads.lists": true, "ads.allow": true,
 	"dns":          true,
 	"apps.enabled": true, "apps.smart-dns": true,
 	"apps.direct": true, "apps.smart": true, "apps.proxy": true,
@@ -213,7 +214,7 @@ func prepare(doc *conf.Doc, verbose bool) (*prepared, error) {
 		BlockIPv6: blockIPv6(doc),
 		Transport: relayTransportForYamabiko(tp),
 		Autotune:  doc.Dur("autotune", 0), Report: doc.Dur("report", 0),
-		News: &sessionNews, Hellos: &hellos, Sites: &sites,
+		News: &sessionNews, Hellos: &hellos, Sites: &sites, Uplink: &uplink,
 	}
 	cfg.Measure = cfg.CC || cfg.Autotune > 0 || cfg.Report > 0
 	if memory.Short() {
@@ -504,7 +505,9 @@ func run(path string, verbose bool) {
 		anew.Fatalf("yamabiko: routes: %v", err)
 	}
 	defer routes.Close()
-	defer netcfg.Shelter(dev.Name(), own4.Addr(), own6.Addr())()
+	if setsRoutes(doc) { // else the rules of this system are for others to set, as its routes are
+		defer netcfg.Shelter(dev.Name(), own4.Addr(), own6.Addr())()
+	}
 	outside := besideTunnel(routes.Out)
 	var desk *names.Desk
 	stands := func(a netip.Addr) (s names.Stand, ok bool) {
@@ -515,7 +518,7 @@ func run(path string, verbose bool) {
 	}
 
 	apps := &appsRouter{run: ctx, own: func(a netip.Addr) bool { return a == own4.Addr() || a == own6.Addr() }, self: uint32(os.Getpid()), asks: openAsks(askedFile(path))}
-	apps.view, apps.outside = view, bookedDialer{homeward{toNames{outside, stands}, apps}, view, netstack.Source, apps.beside}
+	apps.view, apps.outside = view, bookedDialer{strangers{homeward{toNames{outside, stands}, apps}, apps}, view, netstack.Source, apps.beside}
 	apps.open = func() (*netstack.Engine, error) {
 		if physIdx <= 0 {
 			return nil, errors.New("no physical interface found")
@@ -635,6 +638,11 @@ func run(path string, verbose bool) {
 	eff.has(deskGoesBy(front, cache, partsOf), ofDesk...)
 
 	begin(streams.goBy, ofStreams...)
+	if desk != nil {
+		streams.heard = newHearsay(ctx, desk, apps, outside)
+		apps.streams.Store(streams)
+		begin(streams.heard.goBy, "dns", "names_probe")
+	}
 	streams.asked, apps.inside = apps.asksAbout, bookedDialer{streams, view, netstack.Source, streams.wayTo}
 	streamEngine, err := netstack.New(uint32(mtu), asksFirst{apps.inside, apps, approute.Proxy}, toDevice)
 	if err != nil {

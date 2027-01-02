@@ -11,7 +11,7 @@ place, and being swiped away.
 Go, Flutter, a JDK, and an Android SDK with an NDK in it (`ANDROID_HOME`):
 
 ```sh
-VERSION=314.67 sh gui/android/core.sh
+VERSION=314.75 sh gui/android/core.sh
 cd gui && flutter build apk --release --target-platform android-arm64
 ```
 

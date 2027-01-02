@@ -81,10 +81,19 @@ Every [setting](settings.md) as a form, or as the file itself under **Raw TOML**
 count at once, and open connections go on. If something has to wait for a restart, the panel says so and
 offers one.
 
+![The adverts among the settings](../gui/docs/adverts.png)
+
+**Adverts** blocks adverts and trackers for every program and for the devices that go through this one
+([how](routing.md#adverts)). It shows what was blocked today. **Allow** lets a site through at once, and **Pause**
+blocks nothing for a while, to see whether that was it.
+
 ## Starting, stopping, updating
 
 - **The green pill** at the top right starts, stops and restarts yamabiko. Closing the window leaves the
-  tunnel up; the icon in the tray brings the window back.
+  tunnel up.
+- **The icon in the tray** brings the window back. It is grey while yamabiko does not run or has no server
+  yet, and says which server is in use when the pointer is over it. Its menu has the servers, starts and
+  stops yamabiko, and with **Quit** ends it together with the panel.
 - **Start with Windows** (or macOS, Linux) is in the same menu.
 - **Updates**: a strip tells you when there is a new version. **Update** installs it here and on your other
   machines, one after another. A version that does not work is replaced by the old one within a minute.

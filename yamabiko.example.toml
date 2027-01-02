@@ -143,6 +143,11 @@ rules = [                            # the first that fits, from the top
 # tunnel. "tunnel" carries it, and tun-addr, above, is then "10.9.0.2/24,fd09::2/64".
 # ipv6 = "direct"
 
+[ads]
+# level = "ultra"               # block adverts and trackers: "standard", or "ultra" for what reports about you too (default "off")
+# lists = ["https://lists.example.org/ads.txt"]  # more names to block, from here or a file beside this one
+# allow = ["example.com"]        # open all the same, with all under it
+
 [lanes]                         # names for a server or several, to use in rules
 # video = ["home", "office"]    # of several, the nearest one that answers
 # tv = "country:jp"             # or of all that come out in one country
